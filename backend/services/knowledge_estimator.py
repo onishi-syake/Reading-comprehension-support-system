@@ -1,4 +1,5 @@
 from openai import AsyncOpenAI
+from services.llm_config import LLM_MODEL
 from typing import List, Dict, Optional
 import os
 import json
@@ -14,7 +15,7 @@ class KnowledgeEstimator:
 
     def __init__(self):
         self.client = AsyncOpenAI(api_key=os.getenv("OPENAI_API_KEY"))
-        self.model = "gpt-5.2"
+        self.model = LLM_MODEL
         self.normalizer = ConceptNormalizer()
 
     def _extract_json(self, text: str) -> dict | list:
@@ -61,25 +62,21 @@ class KnowledgeEstimator:
 
         raise ValueError(f"JSONの抽出に失敗しました: {text[:200]}")
 
-    async def _call_llm_with_retry(self, messages: list, temperature: float = 0, max_tokens: int = None) -> str:
+    async def _call_llm_with_retry(self, messages: list) -> str:
         """
         LLMを呼び出し、失敗時にリトライする
 
         Args:
             messages: チャットメッセージのリスト
-            temperature: 温度パラメータ
-            max_tokens: 最大トークン数
 
         Returns:
             LLMの応答テキスト
         """
+        # temperature と出力の上限は指定しない（llm_config.py を参照）
         kwargs = {
             "model": self.model,
             "messages": messages,
-            "temperature": temperature,
         }
-        if max_tokens:
-            kwargs["max_completion_tokens"] = max_tokens
 
         last_error = None
         for attempt in range(self.MAX_RETRIES):
@@ -92,13 +89,12 @@ class KnowledgeEstimator:
 
         raise Exception(f"LLM呼び出しが{self.MAX_RETRIES}回失敗しました: {last_error}")
 
-    async def _call_llm_json_with_retry(self, messages: list, temperature: float = 0) -> dict | list:
+    async def _call_llm_json_with_retry(self, messages: list) -> dict | list:
         """
         LLMを呼び出してJSON応答を取得する。パース失敗時もリトライする
 
         Args:
             messages: チャットメッセージのリスト
-            temperature: 温度パラメータ
 
         Returns:
             パースされたJSONオブジェクト
@@ -106,7 +102,7 @@ class KnowledgeEstimator:
         last_error = None
         for attempt in range(self.MAX_RETRIES):
             try:
-                response_text = await self._call_llm_with_retry(messages, temperature)
+                response_text = await self._call_llm_with_retry(messages)
                 return self._extract_json(response_text)
             except ValueError as e:
                 last_error = e
@@ -135,9 +131,7 @@ class KnowledgeEstimator:
                 [
                     {"role": "system", "content": "あなたは教育専門家です。"},
                     {"role": "user", "content": prompt}
-                ],
-                temperature=0,
-                max_tokens=10
+                ]
             )
             return "はい" in answer
 

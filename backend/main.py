@@ -13,6 +13,7 @@ from services.knowledge_estimator import KnowledgeEstimator
 from services.prerequisite_generator import PrerequisiteGenerator
 from services.knowledge_graph_logger import KnowledgeGraphLogger
 from services.comparison_generator import ComparisonGenerator
+from services.llm_config import LLM_MODEL
 
 load_dotenv()
 
@@ -366,8 +367,8 @@ async def generate_comparison_text(data: ComparisonData):
         raise HTTPException(status_code=500, detail=f"生成エラー: {str(e)}")
 
 CHAT_MAX_HISTORY = 20  # 直近10往復分
-# GPT自由使用条件のモデル（実験で使うモデルは未定。決まったらここを変える）
-GPT_FREE_USE_MODEL = "gpt-5.2"
+# GPT自由使用条件のモデル（ほかの処理と共通。llm_config.py で決める）
+GPT_FREE_USE_MODEL = LLM_MODEL
 # 他のモジュールと同じく、安全のため30万文字（約60kトークン）を上限とする
 CHAT_PAPER_MAX_CHARS = 300000
 
@@ -409,10 +410,8 @@ async def chat(data: ChatData):
         client = AsyncOpenAI(api_key=os.getenv("OPENAI_API_KEY"))
         started = time.time()
         response = await client.chat.completions.create(
-            model="gpt-5.2",
+            model=LLM_MODEL,
             messages=messages,
-            temperature=0.7,
-            max_completion_tokens=1000,
         )
         reply = response.choices[0].message.content.strip()
 
@@ -461,7 +460,7 @@ async def gpt_chat(data: ChatData):
         response = await client.chat.completions.create(
             model=GPT_FREE_USE_MODEL,
             messages=messages,
-            # 温度パラメータは指定せず、API の既定値のままにする
+            # temperature と出力の上限は指定しない（llm_config.py を参照）
         )
         reply = response.choices[0].message.content.strip()
 

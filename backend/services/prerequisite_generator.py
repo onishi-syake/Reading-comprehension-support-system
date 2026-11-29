@@ -1,4 +1,5 @@
 from openai import AsyncOpenAI
+from services.llm_config import LLM_MODEL
 from typing import List, Dict
 import os
 
@@ -7,7 +8,7 @@ class PrerequisiteGenerator:
 
     def __init__(self):
         self.client = AsyncOpenAI(api_key=os.getenv("OPENAI_API_KEY"))
-        self.model = "gpt-5.2"
+        self.model = LLM_MODEL
 
     async def generate_text(
         self,
@@ -81,9 +82,7 @@ class PrerequisiteGenerator:
                 messages=[
                     {"role": "system", "content": "あなたは教育的な説明が得意な技術ライターです。"},
                     {"role": "user", "content": prompt}
-                ],
-                temperature=0,
-                max_completion_tokens=2000
+                ]
             )
 
             prerequisite_text = response.choices[0].message.content.strip()
