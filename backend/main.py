@@ -452,7 +452,7 @@ async def gpt_chat(data: ChatData):
             "以下は、ユーザーが添付した論文です。\n\n"
             f"【論文全文】\n{session['pdf_content'][:CHAT_PAPER_MAX_CHARS]}"
         )
-        # 履歴はすべて送り、出力の上限は付けない
+        # 履歴はすべて送り、出力の上限と温度パラメータは指定しない
         messages = [{"role": "system", "content": system_prompt}, *history,
                     {"role": "user", "content": data.message}]
 
@@ -461,7 +461,7 @@ async def gpt_chat(data: ChatData):
         response = await client.chat.completions.create(
             model=GPT_FREE_USE_MODEL,
             messages=messages,
-            temperature=0.7,
+            # 温度パラメータは指定せず、API の既定値のままにする
         )
         reply = response.choices[0].message.content.strip()
 
