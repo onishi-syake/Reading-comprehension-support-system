@@ -1,4 +1,4 @@
-from fastapi import FastAPI, UploadFile, File, HTTPException
+from fastapi import FastAPI, UploadFile, File, Form, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from typing import List, Dict, Optional
@@ -15,6 +15,9 @@ from services.knowledge_graph_logger import KnowledgeGraphLogger
 from services.comparison_generator import ComparisonGenerator
 
 load_dotenv()
+
+# 環境変数を読んでから作る（Drive の認証情報を使うため）
+from services.experiment_recorder import recorder
 
 app = FastAPI(title="読解支援システム")
 
@@ -64,7 +67,7 @@ async def root():
     return {"message": "読解支援システムAPI"}
 
 @app.post("/upload-file")
-async def upload_file(file: UploadFile = File(...)):
+async def upload_file(file: UploadFile = File(...), participant_id: str = Form("")):
     """PDF or Wordファイルをアップロードし、セッションIDを返す"""
     try:
         processor = DocumentProcessor()
@@ -91,6 +94,9 @@ async def upload_file(file: UploadFile = File(...)):
         sessions[session_id] = {
             "created_at": time.time(),
             "pdf_content": result["text"],
+            # 実験記録用（協力者IDは URL の pid から画面が送る）
+            "participant_id": participant_id.strip(),
+            "paper_filename": file.filename or "",
             "current_concepts": {},
             "concept_supplements": {},
             "knowledge_graph": {},
@@ -217,6 +223,15 @@ async def get_next_question(data: SessionData):
         if question is None:
             return {"finished": True, "question": None}
 
+        # 実験記録用に、質問を出した時刻と内容を控えておく（回答時に記録する）
+        issued = session.setdefault("issued_questions", {})
+        if question["concept"] not in issued:
+            issued[question["concept"]] = {
+                "issued_at": time.time(),
+                "description": question.get("description", ""),
+                "question_number": len(issued) + 1,
+            }
+
         return {"finished": False, "question": question}
 
     except HTTPException:
@@ -237,6 +252,20 @@ async def answer_concept(data: AnswerConceptData):
             "concept": data.concept,
             "understands": data.understands
         })
+
+        # 実験記録：知識確認の1問
+        issued = session.get("issued_questions", {}).get(data.concept, {})
+        depth = session.get("concept_depth", {}).get(data.concept)
+        recorder.record(
+            "knowledge_check", data.session_id, session, "proposed",
+            concept=data.concept,
+            description=issued.get("description", ""),
+            understands=data.understands,
+            question_number=issued.get("question_number"),
+            depth=depth,
+            is_main_concept=(depth == 1),
+            response_seconds=round(time.time() - issued["issued_at"], 2) if "issued_at" in issued else None,
+        )
 
         # 理解していない場合、前提知識の探索をバックグラウンドで開始し、
         # 生成の完了を待たずに即座にレスポンスを返す
@@ -262,10 +291,21 @@ async def generate_prerequisite_text(data: SessionData):
             raise HTTPException(status_code=404, detail=SESSION_EXPIRED_MESSAGE)
 
         generator = PrerequisiteGenerator()
+        started = time.time()
         prerequisite_text = await generator.generate_text(
             session["knowledge_graph"],
             session["user_knowledge"],
             session["pdf_content"]
+        )
+
+        # 実験記録：前提知識文の生成
+        recorder.record(
+            "prerequisite_text", data.session_id, session, "proposed",
+            unknown_concepts=[k["concept"] for k in session["user_knowledge"] if not k["understands"]],
+            input_chars=len(session["pdf_content"]),
+            output_chars=len(prerequisite_text),
+            generation_seconds=round(time.time() - started, 2),
+            text=prerequisite_text,
         )
 
         # 知識グラフを最終的なログファイルとして保存
@@ -303,8 +343,17 @@ async def generate_comparison_text(data: ComparisonData):
             raise HTTPException(status_code=400, detail=f"未対応の処理です: {data.task}")
 
         generator = ComparisonGenerator()
+        started = time.time()
         text = await generator.generate_text(data.task, session["pdf_content"])
-        print(f"比較手法の生成 (task={data.task}): 入力 {len(session['pdf_content'])}文字 → 出力 {len(text)}文字")
+
+        # 実験記録：平易化・要約の生成
+        recorder.record(
+            "comparison_text", data.session_id, session, data.task,
+            input_chars=len(session["pdf_content"]),
+            output_chars=len(text),
+            generation_seconds=round(time.time() - started, 2),
+            text=text,
+        )
 
         return {"text": text}
 
@@ -314,6 +363,8 @@ async def generate_comparison_text(data: ComparisonData):
         raise HTTPException(status_code=500, detail=f"生成エラー: {str(e)}")
 
 CHAT_MAX_HISTORY = 20  # 直近10往復分
+# GPT自由使用条件のモデル（実験で使うモデルは未定。決まったらここを変える）
+GPT_FREE_USE_MODEL = "gpt-5.2"
 # 他のモジュールと同じく、安全のため30万文字（約60kトークン）を上限とする
 CHAT_PAPER_MAX_CHARS = 300000
 
@@ -353,6 +404,7 @@ async def chat(data: ChatData):
 
         # LLM呼び出し
         client = AsyncOpenAI(api_key=os.getenv("OPENAI_API_KEY"))
+        started = time.time()
         response = await client.chat.completions.create(
             model="gpt-5.2",
             messages=messages,
@@ -361,6 +413,14 @@ async def chat(data: ChatData):
         )
         reply = response.choices[0].message.content.strip()
 
+        # 実験記録：質問応答の1往復
+        recorder.record(
+            "chat", data.session_id, session, "proposed",
+            question=data.message,
+            answer=reply,
+            response_seconds=round(time.time() - started, 2),
+        )
+
         # 会話履歴を保存
         session["chat_history"].append({"role": "user", "content": data.message})
         session["chat_history"].append({"role": "assistant", "content": reply})
@@ -368,6 +428,50 @@ async def chat(data: ChatData):
         # 履歴が上限を超えたら古いものを削除
         if len(session["chat_history"]) > CHAT_MAX_HISTORY:
             session["chat_history"] = session["chat_history"][-CHAT_MAX_HISTORY:]
+
+        return {"reply": reply}
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"チャットエラー: {str(e)}")
+
+@app.post("/gpt-chat")
+async def gpt_chat(data: ChatData):
+    """GPT自由使用条件の対話（添付した論文全文を渡し、役割や答え方は指示しない）"""
+    try:
+        session = sessions.get(data.session_id)
+        if not session:
+            raise HTTPException(status_code=404, detail=SESSION_EXPIRED_MESSAGE)
+
+        history = session.setdefault("gpt_history", [])
+        system_prompt = (
+            "以下は、ユーザーが添付した論文です。\n\n"
+            f"【論文全文】\n{session['pdf_content'][:CHAT_PAPER_MAX_CHARS]}"
+        )
+        # 履歴はすべて送り、出力の上限は付けない
+        messages = [{"role": "system", "content": system_prompt}, *history,
+                    {"role": "user", "content": data.message}]
+
+        client = AsyncOpenAI(api_key=os.getenv("OPENAI_API_KEY"))
+        started = time.time()
+        response = await client.chat.completions.create(
+            model=GPT_FREE_USE_MODEL,
+            messages=messages,
+            temperature=0.7,
+        )
+        reply = response.choices[0].message.content.strip()
+
+        history.append({"role": "user", "content": data.message})
+        history.append({"role": "assistant", "content": reply})
+
+        # 実験記録：GPT自由使用の1往復
+        recorder.record(
+            "chat", data.session_id, session, "gpt",
+            question=data.message,
+            answer=reply,
+            response_seconds=round(time.time() - started, 2),
+        )
 
         return {"reply": reply}
 

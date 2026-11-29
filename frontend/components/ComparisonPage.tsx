@@ -80,8 +80,8 @@ export default function ComparisonPage({ task }: { task: ComparisonTask }) {
   );
 }
 
-// 提案手法のページ（app/page.tsx）と同じ見た目
-function StepIndicator({
+// 提案手法のページ（app/page.tsx）と同じ見た目。GPT自由使用のページでも使う
+export function StepIndicator({
   number,
   label,
   active,

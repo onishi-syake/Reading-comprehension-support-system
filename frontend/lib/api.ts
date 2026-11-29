@@ -44,6 +44,18 @@ export interface ComparisonTextResponse {
   text: string;
 }
 
+// GPT自由使用条件のメッセージ送信
+export const sendGptMessage = async (
+  sessionId: string,
+  message: string
+): Promise<ChatResponse> => {
+  const response = await api.post('/gpt-chat', {
+    session_id: sessionId,
+    message,
+  });
+  return response.data;
+};
+
 // 比較手法の文章生成
 export const generateComparisonText = async (
   sessionId: string,
@@ -57,9 +69,16 @@ export const generateComparisonText = async (
 };
 
 // ファイルアップロード（PDF / Word）
+// 実験協力者ID：ページの URL の ?pid=… を記録用に送る（なければ空）
+const participantIdFromUrl = (): string => {
+  if (typeof window === 'undefined') return '';
+  return new URLSearchParams(window.location.search).get('pid')?.trim() ?? '';
+};
+
 export const uploadFile = async (file: File): Promise<SessionResponse> => {
   const formData = new FormData();
   formData.append('file', file);
+  formData.append('participant_id', participantIdFromUrl());
 
   const response = await api.post('/upload-file', formData, {
     headers: {
