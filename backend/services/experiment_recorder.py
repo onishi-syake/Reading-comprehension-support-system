@@ -39,6 +39,7 @@ SHEETS = {
     "knowledge_check": ("知識確認", [
         ("question_number", "何問目"), ("concept", "概念"), ("description", "説明文"),
         ("understands", "回答"), ("depth", "深さ"), ("is_main_concept", "主要概念"),
+        ("parent_concepts", "元の概念"),
         ("response_seconds", "回答秒数"),
     ]),
     "prerequisite_text": ("前提知識文", [

@@ -264,6 +264,9 @@ async def answer_concept(data: AnswerConceptData):
             question_number=issued.get("question_number"),
             depth=depth,
             is_main_concept=(depth == 1),
+            # この概念を前提概念として持つ概念（主要概念なら空）
+            parent_concepts=[parent for parent, prereqs in session.get("knowledge_graph", {}).items()
+                             if data.concept in prereqs],
             response_seconds=round(time.time() - issued["issued_at"], 2) if "issued_at" in issued else None,
         )
 
