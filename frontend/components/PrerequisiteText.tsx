@@ -2,21 +2,31 @@
 
 import { useState, useEffect } from 'react';
 import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 import remarkCjkFriendly from 'remark-cjk-friendly';
-import { generatePrerequisiteText } from '@/lib/api';
+import { markdownTableComponents } from '@/lib/markdownTable';
+import { streamPrerequisiteText } from '@/lib/api';
 import ChatBot from './ChatBot';
 
 interface PrerequisiteTextProps {
   sessionId: string;
   onReset: () => void;
+  // 実験のページでは、ダウンロードと「新しい論文を試す」を出さない
+  experimentMode?: boolean;
+  // 前提知識文が表示されたときに呼ぶ（実験で、論文を見せ始める合図にする）
+  onLoaded?: () => void;
 }
 
 export default function PrerequisiteText({
   sessionId,
   onReset,
+  experimentMode = false,
+  onLoaded,
 }: PrerequisiteTextProps) {
   const [prerequisiteText, setPrerequisiteText] = useState<string>('');
   const [loading, setLoading] = useState(true);
+  // 生成の途中（届いた分から少しずつ表示している間）
+  const [generating, setGenerating] = useState(true);
   const [error, setError] = useState<string>('');
 
   useEffect(() => {
@@ -28,10 +38,16 @@ export default function PrerequisiteText({
     setError('');
 
     try {
-      const response = await generatePrerequisiteText(sessionId);
-      setPrerequisiteText(response.prerequisite_text);
+      // 生成した分から少しずつ表示する。全文ができたら onLoaded を呼ぶ（実験では、ここで論文を開けるようになる）
+      const text = await streamPrerequisiteText(sessionId, (soFar) => {
+        setPrerequisiteText(soFar);
+        setLoading(false);
+      });
+      setPrerequisiteText(text);
+      setGenerating(false);
+      onLoaded?.();
     } catch (err: any) {
-      setError(err.response?.data?.detail || '前提知識文の生成に失敗しました');
+      setError(err.message || '前提知識文の生成に失敗しました');
     } finally {
       setLoading(false);
     }
@@ -69,11 +85,12 @@ export default function PrerequisiteText({
         </div>
       ) : (
         <>
-          <div className="bg-gray-50 border border-gray-200 rounded-lg p-6 max-h-96 overflow-y-auto">
+          <div className={`bg-gray-50 border border-gray-200 rounded-lg p-6 ${experimentMode ? '' : 'max-h-96 overflow-y-auto'}`}>
             <div className="text-gray-800 leading-relaxed text-base">
               <ReactMarkdown
-                remarkPlugins={[remarkCjkFriendly]}
+                remarkPlugins={[remarkGfm, remarkCjkFriendly]}
                 components={{
+                  ...markdownTableComponents,
                   p: ({ children }) => <p className="mb-3 last:mb-0">{children}</p>,
                   ul: ({ children }) => <ul className="list-disc pl-5 mb-3 last:mb-0 space-y-1">{children}</ul>,
                   ol: ({ children }) => <ol className="list-decimal pl-5 mb-3 last:mb-0 space-y-1">{children}</ol>,
@@ -98,6 +115,14 @@ export default function PrerequisiteText({
             </div>
           </div>
 
+          {generating && (
+            <div className="flex items-center gap-2 text-sm text-gray-500">
+              <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-blue-600"></div>
+              生成中です。続きが表示されるまでお待ちください。
+            </div>
+          )}
+
+          {!experimentMode && !generating && (
           <div className="flex space-x-4">
             <button
               onClick={handleDownload}
@@ -112,16 +137,21 @@ export default function PrerequisiteText({
               新しい論文を試す
             </button>
           </div>
+          )}
 
-          <div className="bg-green-50 border border-green-200 rounded-lg p-4">
-            <p className="text-sm text-gray-700">
-              <strong>次のステップ:</strong>{' '}
-              この前提知識を読んだ後、元の論文を読むことで、より深く内容を理解できます。
-              右下のチャットから質問もできます。
-            </p>
-          </div>
+          {/* 実験のページでは出さない */}
+          {!experimentMode && !generating && (
+            <div className="bg-green-50 border border-green-200 rounded-lg p-4">
+              <p className="text-sm text-gray-700">
+                <strong>次のステップ:</strong>{' '}
+                この前提知識を読んだ後、元の論文を読むことで、より深く内容を理解できます。
+                右下のチャットから質問もできます。
+              </p>
+            </div>
+          )}
 
-          <ChatBot sessionId={sessionId} />
+          {/* 実験のページでは、チャットは前提知識文と並べて別に置く */}
+          {!experimentMode && !generating && <ChatBot sessionId={sessionId} />}
         </>
       )}
     </div>

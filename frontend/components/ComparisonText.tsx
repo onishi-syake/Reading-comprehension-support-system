@@ -2,8 +2,10 @@
 
 import { useState, useEffect } from 'react';
 import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 import remarkCjkFriendly from 'remark-cjk-friendly';
-import { generateComparisonText, ComparisonTask } from '@/lib/api';
+import { markdownTableComponents } from '@/lib/markdownTable';
+import { streamComparisonText, ComparisonTask } from '@/lib/api';
 
 // 条件ごとの文言（題名は提案手法とそろえ、結果の見出しと説明だけ変える）
 export const COMPARISON_LABELS: Record<
@@ -30,12 +32,16 @@ interface ComparisonTextProps {
   sessionId: string;
   task: ComparisonTask;
   onReset: () => void;
+  // 実験のページでは、ダウンロードと「新しい論文を試す」を出さない
+  experimentMode?: boolean;
 }
 
-export default function ComparisonText({ sessionId, task, onReset }: ComparisonTextProps) {
+export default function ComparisonText({ sessionId, task, onReset, experimentMode = false }: ComparisonTextProps) {
   const labels = COMPARISON_LABELS[task];
   const [text, setText] = useState<string>('');
   const [loading, setLoading] = useState(true);
+  // 生成の途中（届いた分から少しずつ表示している間）
+  const [generating, setGenerating] = useState(true);
   const [error, setError] = useState<string>('');
 
   useEffect(() => {
@@ -47,10 +53,15 @@ export default function ComparisonText({ sessionId, task, onReset }: ComparisonT
     setError('');
 
     try {
-      const response = await generateComparisonText(sessionId, task);
-      setText(response.text);
+      // 生成した分から少しずつ表示する
+      const full = await streamComparisonText(sessionId, task, (soFar) => {
+        setText(soFar);
+        setLoading(false);
+      });
+      setText(full);
+      setGenerating(false);
     } catch (err: any) {
-      setError(err.response?.data?.detail || labels.error);
+      setError(err.message || labels.error);
     } finally {
       setLoading(false);
     }
@@ -87,11 +98,12 @@ export default function ComparisonText({ sessionId, task, onReset }: ComparisonT
       ) : (
         <>
           {/* 平易化は本文と同じくらいの長さになるため、前提知識文より表示枠を高くしている */}
-          <div className="bg-gray-50 border border-gray-200 rounded-lg p-6 max-h-[70vh] overflow-y-auto">
+          <div className={`bg-gray-50 border border-gray-200 rounded-lg p-6 ${experimentMode ? '' : 'max-h-[70vh] overflow-y-auto'}`}>
             <div className="text-gray-800 leading-relaxed text-base">
               <ReactMarkdown
-                remarkPlugins={[remarkCjkFriendly]}
+                remarkPlugins={[remarkGfm, remarkCjkFriendly]}
                 components={{
+                  ...markdownTableComponents,
                   p: ({ children }) => <p className="mb-3 last:mb-0">{children}</p>,
                   ul: ({ children }) => <ul className="list-disc pl-5 mb-3 last:mb-0 space-y-1">{children}</ul>,
                   ol: ({ children }) => <ol className="list-decimal pl-5 mb-3 last:mb-0 space-y-1">{children}</ol>,
@@ -116,6 +128,14 @@ export default function ComparisonText({ sessionId, task, onReset }: ComparisonT
             </div>
           </div>
 
+          {generating && (
+            <div className="flex items-center gap-2 text-sm text-gray-500">
+              <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-blue-600"></div>
+              生成中です。続きが表示されるまでお待ちください。
+            </div>
+          )}
+
+          {!experimentMode && !generating && (
           <div className="flex space-x-4">
             <button
               onClick={handleDownload}
@@ -130,13 +150,17 @@ export default function ComparisonText({ sessionId, task, onReset }: ComparisonT
               新しい論文を試す
             </button>
           </div>
+          )}
 
-          <div className="bg-green-50 border border-green-200 rounded-lg p-4">
-            <p className="text-sm text-gray-700">
-              <strong>次のステップ:</strong>{' '}
-              この文章と元の論文を合わせて読むことで、より深く内容を理解できます。
-            </p>
-          </div>
+          {/* 実験のページでは出さない */}
+          {!experimentMode && !generating && (
+            <div className="bg-green-50 border border-green-200 rounded-lg p-4">
+              <p className="text-sm text-gray-700">
+                <strong>次のステップ:</strong>{' '}
+                この文章と元の論文を合わせて読むことで、より深く内容を理解できます。
+              </p>
+            </div>
+          )}
         </>
       )}
     </div>

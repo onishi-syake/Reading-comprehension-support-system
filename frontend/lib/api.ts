@@ -1,6 +1,6 @@
 import axios from 'axios';
 
-const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+export const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
 
 const api = axios.create({
   baseURL: API_BASE_URL,
@@ -55,6 +55,68 @@ export const sendGptMessage = async (
   });
   return response.data;
 };
+
+// ---------------------------------------------------------------------------
+// 少しずつ表示する生成（サーバーは1行1つの JSON を返す：{"delta"} を続け、最後に {"done"} か {"error"}）
+// onDelta には、それまでに届いた全文を渡す。戻り値は全文
+// ---------------------------------------------------------------------------
+export const streamText = async (
+  path: string,
+  body: unknown,
+  onDelta: (textSoFar: string) => void
+): Promise<string> => {
+  const res = await fetch(`${API_BASE_URL}${path}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok || !res.body) {
+    let detail = '生成に失敗しました';
+    try {
+      detail = (await res.json()).detail || detail;
+    } catch {}
+    throw new StreamError(detail);
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let text = '';
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (value) buffer += decoder.decode(value, { stream: true });
+    let nl: number;
+    while ((nl = buffer.indexOf('\n')) >= 0) {
+      const line = buffer.slice(0, nl).trim();
+      buffer = buffer.slice(nl + 1);
+      if (!line) continue;
+      const msg = JSON.parse(line);
+      if (msg.delta) {
+        text += msg.delta;
+        onDelta(text);
+      } else if (msg.error) {
+        throw new StreamError(msg.error);
+      } else if (msg.done) {
+        return text;
+      }
+    }
+    if (done) throw new StreamError('生成の途中で接続が切れました。ページを開き直してください。');
+  }
+};
+
+// 少しずつ表示する生成の失敗。画面では err.message を出す
+export class StreamError extends Error {}
+
+export const streamPrerequisiteText = (sessionId: string, onDelta: (t: string) => void) =>
+  streamText('/generate-prerequisite-text-stream', { session_id: sessionId }, onDelta);
+
+export const streamComparisonText = (sessionId: string, task: ComparisonTask, onDelta: (t: string) => void) =>
+  streamText('/generate-comparison-text-stream', { session_id: sessionId, task }, onDelta);
+
+export const streamChatMessage = (sessionId: string, message: string, onDelta: (t: string) => void) =>
+  streamText('/chat-stream', { session_id: sessionId, message }, onDelta);
+
+export const streamGptMessage = (sessionId: string, message: string, onDelta: (t: string) => void) =>
+  streamText('/gpt-chat-stream', { session_id: sessionId, message }, onDelta);
 
 // 比較手法の文章生成
 export const generateComparisonText = async (
@@ -132,5 +194,149 @@ export const sendChatMessage = async (
   });
   return response.data;
 };
+
+// ---------------------------------------------------------------------------
+// 評価実験（/experiment のページ）
+// ---------------------------------------------------------------------------
+
+export type ExperimentCondition = 'proposed' | 'simplify' | 'summarize' | 'gpt' | 'original';
+// assessment：知識確認（提案手法のみ）、generating：前提知識文の生成中、reading：読解中、test：理解度テスト
+export type ExperimentStage = 'assessment' | 'generating' | 'reading' | 'test';
+export type ExperimentEvent =
+  | 'knowledge_check_done'
+  | 'prerequisite_shown'
+  | 'hidden'
+  | 'visible'
+  | 'reading_done'
+  | 'test_done';
+
+export interface ExperimentRound {
+  round: number;
+  condition: ExperimentCondition;
+  paper_title: string;
+}
+
+export interface ExperimentStatus {
+  order_no: number;
+  rounds: ExperimentRound[];
+  completed: number;
+  // null：まだ答えていない、true：同意した、false：同意しなかった
+  consented: boolean | null;
+  questionnaire_done: boolean;
+  active: { round: number; stage: ExperimentStage; session_id: string } | null;
+}
+
+export const experimentConsentPdfUrl = (pid: string): string =>
+  `${API_BASE_URL}/experiment/consent-pdf?pid=${encodeURIComponent(pid)}`;
+
+// 同意のページ（研究参加への同意書）の文面
+// 説明文書の1つの節。check は□の番号（1から）。□を置かない節は null
+export interface ExplanationSection {
+  title: string;
+  lines: string[];
+  check: number | null;
+}
+
+export interface ConsentItems {
+  title: string;
+  addressee: string;
+  lead_researcher: string;
+  research_name: string;
+  lead: string;
+  sections: ExplanationSection[];
+  statement: string;
+}
+
+export const getConsentItems = async (pid: string): Promise<ConsentItems> => {
+  const response = await api.get('/experiment/consent-items', { params: { pid } });
+  return response.data;
+};
+
+// checkedItems：印を付けた確認項目の番号（1から）
+export const sendConsent = async (
+  pid: string,
+  agree: boolean,
+  checkedItems: number[] = []
+): Promise<{ consented: boolean }> => {
+  const response = await api.post('/experiment/consent', { pid, agree, checked_items: checkedItems });
+  return response.data;
+};
+
+export interface QuestionnaireItem {
+  id: string;
+  type: 'choice' | 'text';
+  label: string;
+  options?: string[];
+  required?: boolean;
+}
+
+// 謝金の手続きのフォーム（実験とは別の Google フォーム）。5回すべてを終えた人にだけ返る
+export const getPaymentFormUrl = async (pid: string): Promise<string> => {
+  const response = await api.get('/experiment/payment-form', { params: { pid } });
+  return response.data.url;
+};
+
+export const getQuestionnaire = async (pid: string): Promise<QuestionnaireItem[]> => {
+  const response = await api.get('/experiment/questionnaire', { params: { pid } });
+  return response.data.items;
+};
+
+export const submitQuestionnaire = async (pid: string, answers: Record<string, string>): Promise<void> => {
+  await api.post('/experiment/questionnaire', { pid, answers });
+};
+
+export interface TestQuestion {
+  number: number;
+  text: string;
+  choices: string[];
+}
+
+export const getTest = async (
+  pid: string,
+  round: number
+): Promise<{ available: boolean; questions: TestQuestion[] }> => {
+  const response = await api.get('/experiment/test', { params: { pid, round } });
+  return response.data;
+};
+
+// answers：問題番号 → "A"〜"D" または "unknown"（分からない）
+export const submitTest = async (
+  pid: string,
+  round: number,
+  answers: Record<string, string>
+): Promise<{ stage: 'done' }> => {
+  const response = await api.post('/experiment/test-submit', { pid, round, answers });
+  return response.data;
+};
+
+export const getExperimentStatus = async (pid: string): Promise<ExperimentStatus> => {
+  const response = await api.get('/experiment/status', { params: { pid } });
+  return response.data;
+};
+
+export const startExperimentRound = async (
+  pid: string,
+  round: number
+): Promise<{ session_id: string; stage: ExperimentStage }> => {
+  const response = await api.post('/experiment/start-round', { pid, round });
+  return response.data;
+};
+
+export const sendExperimentEvent = async (
+  pid: string,
+  round: number,
+  event: ExperimentEvent,
+  detail = ''
+): Promise<{ stage: ExperimentStage | 'done' }> => {
+  const response = await api.post('/experiment/event', { pid, round, event, detail });
+  return response.data;
+};
+
+// 読解中の回の論文 PDF（読み終えた後はサーバーが返さない）。
+// 末尾の指定で、Chrome の PDF 表示を「左のページ一覧を閉じる・拡大率100%」で開く
+export const experimentPaperUrl = (pid: string, round: number): string =>
+  `${API_BASE_URL}/experiment/paper?pid=${encodeURIComponent(pid)}&round=${round}#navpanes=0&zoom=100`;
+
+export const participantId = participantIdFromUrl;
 
 export default api;

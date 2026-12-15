@@ -46,3 +46,9 @@ backend/logs/
 # Claude Code
 .claude/
 CLAUDE.md
+
+# 実験の論文（著作物なのでリポジトリには入れない。デプロイでは backend/papers/ から入る）
+backend/papers/
+
+# 実験の非公開データ（テストの問題と正答、同意書、アンケート項目）。リポジトリが公開のため入れない
+backend/experiment_private/

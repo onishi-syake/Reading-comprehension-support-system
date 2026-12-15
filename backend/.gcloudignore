@@ -9,3 +9,7 @@ logs/
 tests/
 .DS_Store
 *.pdf
+# 実験の論文はイメージに入れる（公開の場所には置かず、API から割り当てのある協力者にだけ返す）
+!papers/*.pdf
+# 実験の非公開データ（テストの問題・正答、同意書）はイメージに入れる
+!experiment_private/*.pdf

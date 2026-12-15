@@ -1,5 +1,6 @@
 from openai import AsyncOpenAI
 from services.llm_config import LLM_MODEL
+from services.llm_stream import complete
 import os
 
 # 比較手法（平易化・要約）のプロンプト
@@ -55,7 +56,7 @@ class ComparisonGenerator:
         # 提案手法の前提知識文と同じモデル
         self.model = LLM_MODEL
 
-    async def generate_text(self, task: str, paper_content: str) -> str:
+    async def generate_text(self, task: str, paper_content: str, on_delta=None) -> str:
         """
         論文全文を一度に入力し、平易化または要約した文章を生成する
 
@@ -76,16 +77,14 @@ class ComparisonGenerator:
                 print(f"警告: 論文が{len(paper_content)}文字あるため、{max_chars}文字に切り詰めました")
                 paper_content = paper_content[:max_chars]
 
-            # temperature と出力の上限は指定しない（llm_config.py を参照）
-            response = await self.client.chat.completions.create(
-                model=self.model,
-                messages=[
-                    {"role": "system", "content": SYSTEM_PROMPT},
-                    {"role": "user", "content": build_user_prompt(task, paper_content)},
-                ],
-            )
+            # temperature と出力の上限は指定しない（llm_config.py を参照）。
+            # on_delta を渡すと、生成した分から少しずつ画面に送る
+            content = await complete(self.client, self.model, [
+                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "user", "content": build_user_prompt(task, paper_content)},
+            ], on_delta)
 
-            return response.choices[0].message.content.strip()
+            return content.strip()
 
         except Exception as e:
             raise Exception(f"{'平易化' if task == 'simplify' else '要約'}の生成エラー: {str(e)}")

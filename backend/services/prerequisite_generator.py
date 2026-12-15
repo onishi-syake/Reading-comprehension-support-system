@@ -1,5 +1,6 @@
 from openai import AsyncOpenAI
 from services.llm_config import LLM_MODEL
+from services.llm_stream import complete, Delta
 from typing import List, Dict
 import os
 
@@ -14,7 +15,8 @@ class PrerequisiteGenerator:
         self,
         knowledge_graph: Dict,
         user_knowledge: List[Dict],
-        paper_content: str
+        paper_content: str,
+        on_delta: Delta = None,
     ) -> str:
         """
         前提知識文を生成
@@ -77,15 +79,13 @@ class PrerequisiteGenerator:
 前提知識文を生成してください。
 """
 
-            response = await self.client.chat.completions.create(
-                model=self.model,
-                messages=[
-                    {"role": "system", "content": "あなたは教育的な説明が得意な技術ライターです。"},
-                    {"role": "user", "content": prompt}
-                ]
-            )
+            # on_delta を渡すと、生成した分から少しずつ画面に送る
+            content = await complete(self.client, self.model, [
+                {"role": "system", "content": "あなたは教育的な説明が得意な技術ライターです。"},
+                {"role": "user", "content": prompt}
+            ], on_delta)
 
-            prerequisite_text = response.choices[0].message.content.strip()
+            prerequisite_text = content.strip()
 
             return prerequisite_text
 

@@ -40,8 +40,12 @@ class DocumentProcessor:
 
     async def _extract_from_pdf(self, file: UploadFile) -> dict:
         """PDFからテキストを抽出"""
+        content = await file.read()
+        return self.extract_pdf_bytes(content)
+
+    def extract_pdf_bytes(self, content: bytes) -> dict:
+        """PDFの中身（バイト列）からテキストを抽出。実験でサーバーに置いた論文を読むときにも使う"""
         try:
-            content = await file.read()
             extracted_text, page_count = self._extract_embedded_text(content)
 
             if not self._needs_ocr(extracted_text, page_count):

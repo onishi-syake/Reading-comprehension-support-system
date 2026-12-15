@@ -1,0 +1,197 @@
+"""評価実験の割り当てと進み具合。
+
+- 条件と論文の順番は、Williams 計画とグレコ・ラテン方格を参考に作った10通り。
+  各回に出る条件・論文、条件と論文の組み合わせ25通り、条件・論文それぞれの前後の組み合わせ20通りが、
+  10通りを同じ人数ずつ割り当てたときに均等になる
+- 協力者ID と順番（1〜10）の対応は、スプレッドシートの「割り当て」シートに書く。
+  シートがなければ P01〜P30 を順番1〜10に3周で対応させて作る。途中でやめた人が出たら、
+  実験者が新しい ID を足して同じ順番を書く
+- 進み具合（何回目まで終えたか、今どの回のどの段階か）はメモリに持ち、
+  再起動で消えたときは「時刻」シートの「テスト完了」の行から終えた回数を戻す
+"""
+import json
+import re
+from pathlib import Path
+
+from services.experiment_recorder import recorder, sheet_name, is_test_participant
+
+# 条件（A〜E）。順番の表の 0〜4 に対応する
+CONDITIONS = ["proposed", "simplify", "summarize", "gpt", "original"]
+
+# 論文（①〜⑤）。順番の表の 0〜4 に対応する。PDF は backend/papers/ に置く（公開の場所には置かない）
+PAPERS = [
+    {"title": "マイクロサービスにおけるコードクローンの言語間分析", "file": "p1_codeclone.pdf"},
+    {"title": "ファジングのための正確で高速なプロセススナップショットのWindows低レベルユーザランド実装", "file": "p2_fuzzing.pdf"},
+    {"title": "ケプストラム法を用いた病的音声の検出", "file": "p3_pathological_voice.pdf"},
+    {"title": "単語の出現頻度と類似性に基づいたトピックモデル洗練化手法", "file": "p4_topic_model.pdf"},
+    {"title": "並列Actorと優先度付き経験再生を用いた深層強化学習によるぷよぷよAI", "file": "p5_puyopuyo.pdf"},
+]
+PAPERS_DIR = Path(__file__).resolve().parent.parent / "papers"
+# 非公開のデータ（テストの問題と正答、同意書、アンケート項目）。リポジトリには入れない
+PRIVATE_DIR = Path(__file__).resolve().parent.parent / "experiment_private"
+CONSENT_PDF = PRIVATE_DIR / "consent.pdf"
+QUESTION_TYPE_LABELS = {"shallow": "浅い理解", "integrated": "統合的理解"}
+CHOICE_LABELS = ["A", "B", "C", "D"]
+UNKNOWN_CHOICE = "unknown"  # 「分からない」。誤答として扱う
+
+ROUNDS = 5
+ORDER_COUNT = 10
+# Williams 計画の基本の並び。順番1〜5はこれをずらしたもの、順番6〜10はその逆順
+BASE = [0, 1, 4, 2, 3]
+
+ASSIGNMENT_SHEET = "割り当て"
+DEFAULT_PARTICIPANTS = 30
+DEFAULT_TEST_PARTICIPANTS = 10  # テスト用の ID（T01〜T10）
+
+
+def sequence(order_no: int) -> list:
+    """順番（1〜10）の5回分を [(条件, 論文の番号), ...] で返す"""
+    if not 1 <= order_no <= ORDER_COUNT:
+        raise ValueError(f"順番は1〜{ORDER_COUNT}です: {order_no}")
+    i = (order_no - 1) % 5
+    rows = [(CONDITIONS[(i + b) % 5], (2 * i + b) % 5) for b in BASE]
+    return rows if order_no <= 5 else list(reversed(rows))
+
+
+def default_order(participant_id: str):
+    """P01 → 1、…、P10 → 10、P11 → 1 のように、ID の番号から順番を決める（シートの初期値と手元での開発用）"""
+    m = re.fullmatch(r"[PT](\d+)", participant_id)
+    if not m or int(m.group(1)) < 1:
+        return None
+    return (int(m.group(1)) - 1) % ORDER_COUNT + 1
+
+
+class ExperimentState:
+    def __init__(self):
+        self.orders: dict = {}        # 協力者ID → 順番
+        self.participants: dict = {}  # 協力者ID → {"completed": 終えた回数, "active": 今の回の情報 or None}
+
+    async def get_order(self, participant_id: str):
+        """協力者ID の順番を返す。登録されていなければ None"""
+        if participant_id in self.orders:
+            return self.orders[participant_id]
+        if not recorder.spreadsheet_id:
+            # 手元での開発：スプレッドシートがないので ID の番号から決める
+            order = default_order(participant_id)
+        else:
+            # テスト用の ID（T で始まる）は「割り当て（テスト）」のシートで、T01〜T10 を初期値にする
+            prefix, count = ("T", DEFAULT_TEST_PARTICIPANTS) if is_test_participant(participant_id) \
+                else ("P", DEFAULT_PARTICIPANTS)
+            assignment_sheet = sheet_name(ASSIGNMENT_SHEET, participant_id)
+            await recorder.create_sheet_with_rows(assignment_sheet, [["協力者ID", "順番"]] + [
+                [f"{prefix}{n:02d}", str(default_order(f"{prefix}{n:02d}"))] for n in range(1, count + 1)])
+            order = None
+            for row in (await recorder.read_sheet(assignment_sheet))[1:]:
+                if len(row) >= 2 and row[0].strip() == participant_id and row[1].strip().isdigit():
+                    order = int(row[1].strip())
+            if order is not None and not 1 <= order <= ORDER_COUNT:
+                order = None
+        if order is not None:
+            self.orders[participant_id] = order
+        return order
+
+    async def get_progress(self, participant_id: str) -> dict:
+        if participant_id not in self.participants:
+            completed = 0
+            # 再起動で消えたときは、時刻のシートの「テスト完了」から終えた回数を戻す
+            for row in (await recorder.read_sheet(sheet_name("時刻", participant_id)))[1:]:
+                # 列：時刻, 協力者ID, 回目, 条件, セッションID, 論文ファイル名, 順番, 出来事, 詳細
+                if len(row) >= 8 and row[1] == participant_id and row[7] == "テスト完了" and row[2].isdigit():
+                    completed = max(completed, int(row[2]))
+            # 同意とアンケートを済ませたかも、シートから戻す
+            consented = None
+            for row in (await recorder.read_sheet(sheet_name("同意", participant_id)))[1:]:
+                if len(row) >= 7 and row[1] == participant_id:
+                    consented = row[6] == "同意する"
+            questionnaire_done = any(
+                len(row) >= 2 and row[1] == participant_id
+                for row in (await recorder.read_sheet(sheet_name("アンケート", participant_id)))[1:])
+            self.participants[participant_id] = {
+                "completed": completed, "active": None,
+                # None：まだ答えていない、True：同意した、False：同意しなかった
+                "consented": consented, "questionnaire_done": questionnaire_done,
+            }
+        return self.participants[participant_id]
+
+
+state = ExperimentState()
+
+
+def paper_path(paper_index: int) -> Path:
+    return PAPERS_DIR / PAPERS[paper_index]["file"]
+
+
+def record_event(participant_id: str, order_no, round_no, condition: str, paper_index, what: str,
+                 detail: str = "", session_id: str = "") -> None:
+    """時刻のシートに1行残す"""
+    session = {
+        "participant_id": participant_id,
+        "round": round_no if round_no is not None else "",
+        "paper_filename": PAPERS[paper_index]["file"] if paper_index is not None else "",
+    }
+    recorder.record("timeline", session_id, session, condition or "",
+                    order_no=order_no, what=what, detail=detail)
+
+
+def load_test(paper_index: int):
+    """論文の理解度確認テスト（問題、選択肢、正答）。まだ作っていなければ None"""
+    # 理解度確認テストは comprehension/ に置く（tests/ は .gcloudignore の除外に当たり、本番に届かないため。12-16）
+    path = PRIVATE_DIR / "comprehension" / (Path(PAPERS[paper_index]["file"]).stem + ".json")
+    if not path.exists():
+        return None
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def load_consent() -> dict:
+    """同意のページの文面。説明文書（説明文書.md）の各項目を sections に入れ、
+    □を置く項目（項目2〜17と問い合わせ先）に1から番号（check）を付ける"""
+    path = PRIVATE_DIR / "consent.json"
+    consent = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    consent["sections"] = _explanation_sections()
+    return consent
+
+
+def _explanation_sections() -> list:
+    path = PRIVATE_DIR / "説明文書.md"
+    if not path.exists():
+        return []
+    text = re.sub(r"<!--.*?-->", "", path.read_text(encoding="utf-8"), flags=re.S)
+    sections, current = [], None
+    for line in text.splitlines():
+        heading = re.match(r"^#{2,3}\s+(.*)$", line)
+        if heading:
+            title = heading.group(1).strip()
+            if title == "この研究について":
+                continue
+            current = {"title": title, "lines": []}
+            sections.append(current)
+        elif current is not None and line.strip():
+            current["lines"].append(line.rstrip())
+    n = 0
+    for s in sections:
+        # 項目1（研究計画名）はページの上に出すので□を置かない
+        if s["title"].startswith("1．"):
+            s["check"] = None
+        else:
+            n += 1
+            s["check"] = n
+    return sections
+
+
+def consent_check_count() -> int:
+    return sum(1 for s in _explanation_sections() if s["check"])
+
+
+def load_payment_form_url() -> str:
+    """謝金の手続きのフォーム（実験のシステムとは別の Google フォーム）の URL。未設定なら空"""
+    path = PRIVATE_DIR / "payment.json"
+    if not path.exists():
+        return ""
+    return json.loads(path.read_text(encoding="utf-8")).get("form_url", "")
+
+
+def load_questionnaire() -> list:
+    path = PRIVATE_DIR / "questionnaire.json"
+    if not path.exists():
+        return []
+    return json.loads(path.read_text(encoding="utf-8")).get("items", [])

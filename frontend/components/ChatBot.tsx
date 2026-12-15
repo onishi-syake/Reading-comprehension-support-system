@@ -2,11 +2,15 @@
 
 import { useState, useRef, useEffect } from 'react';
 import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 import remarkCjkFriendly from 'remark-cjk-friendly';
-import { sendChatMessage } from '@/lib/api';
+import { markdownTableComponents } from '@/lib/markdownTable';
+import { streamChatMessage } from '@/lib/api';
 
 interface ChatBotProps {
   sessionId: string;
+  // true：画面の右下に浮かべず、置かれた枠いっぱいに表示する（実験のページで前提知識文と並べる）
+  embedded?: boolean;
 }
 
 interface Message {
@@ -14,7 +18,7 @@ interface Message {
   content: string;
 }
 
-export default function ChatBot({ sessionId }: ChatBotProps) {
+export default function ChatBot({ sessionId, embedded = false }: ChatBotProps) {
   const [isOpen, setIsOpen] = useState(true);
   const [messages, setMessages] = useState<Message[]>([
     { role: 'assistant', content: '前提知識文について、ご質問があればお気軽にどうぞ。' },
@@ -22,17 +26,23 @@ export default function ChatBot({ sessionId }: ChatBotProps) {
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  // 生成の途中の回答（届いた分から少しずつ表示する）
+  const [streamingText, setStreamingText] = useState('');
+  const listRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
   // メッセージ追加時に自動スクロール
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages]);
+    // チャットの枠の中だけをスクロールする（ページ全体は動かさない）
+    const list = listRef.current;
+    if (list) list.scrollTo({ top: list.scrollHeight });
+  }, [messages, streamingText]);
 
   // チャットを開いたとき入力欄にフォーカス
   useEffect(() => {
     if (isOpen) {
-      inputRef.current?.focus();
+      // 実験のページでチャットを並べたとき、カーソルを入れる際に画面が動かないようにする
+      inputRef.current?.focus({ preventScroll: true });
     }
   }, [isOpen]);
 
@@ -46,20 +56,18 @@ export default function ChatBot({ sessionId }: ChatBotProps) {
     setSending(true);
 
     try {
-      const response = await sendChatMessage(sessionId, trimmed);
-      setMessages((prev) => [
-        ...prev,
-        { role: 'assistant', content: response.reply },
-      ]);
+      const reply = await streamChatMessage(sessionId, trimmed, setStreamingText);
+      setMessages((prev) => [...prev, { role: 'assistant', content: reply }]);
     } catch (err: any) {
       setMessages((prev) => [
         ...prev,
         {
           role: 'assistant',
-          content: err.response?.data?.detail || '申し訳ありません。回答の取得に失敗しました。',
+          content: err.message || '申し訳ありません。回答の取得に失敗しました。',
         },
       ]);
     } finally {
+      setStreamingText('');
       setSending(false);
     }
   };
@@ -72,24 +80,32 @@ export default function ChatBot({ sessionId }: ChatBotProps) {
   };
 
   return (
-    <div className="fixed bottom-6 right-6 z-50">
+    <div className={embedded ? 'h-full' : 'fixed bottom-6 right-6 z-50'}>
       {/* チャットウィンドウ */}
-      {isOpen && (
-        <div className="mb-3 w-80 h-[28rem] bg-white rounded-xl shadow-2xl border border-gray-200 flex flex-col overflow-hidden">
+      {(isOpen || embedded) && (
+        <div
+          className={
+            embedded
+              ? 'h-full w-full bg-white rounded-xl shadow border border-gray-200 flex flex-col overflow-hidden'
+              : 'mb-3 w-80 h-[28rem] bg-white rounded-xl shadow-2xl border border-gray-200 flex flex-col overflow-hidden'
+          }
+        >
           {/* ヘッダー */}
           <div className="bg-blue-600 text-white px-4 py-3 flex items-center justify-between">
             <span className="font-semibold text-sm">質問チャット</span>
+            {!embedded && (
             <button
               onClick={() => setIsOpen(false)}
               className="text-white hover:text-gray-200 transition-colors text-lg leading-none"
             >
               &times;
             </button>
+            )}
           </div>
 
           {/* メッセージ一覧 */}
-          <div className="flex-1 overflow-y-auto px-4 py-3 space-y-3">
-            {messages.map((msg, i) => (
+          <div ref={listRef} className="flex-1 overflow-y-auto px-4 py-3 space-y-3">
+            {(streamingText ? [...messages, { role: 'assistant' as const, content: streamingText }] : messages).map((msg, i) => (
               <div
                 key={i}
                 className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
@@ -109,8 +125,9 @@ export default function ChatBot({ sessionId }: ChatBotProps) {
                     ))
                   ) : (
                     <ReactMarkdown
-                      remarkPlugins={[remarkCjkFriendly]}
+                      remarkPlugins={[remarkGfm, remarkCjkFriendly]}
                       components={{
+                        ...markdownTableComponents,
                         p: ({ children }) => <p className="mb-2 last:mb-0">{children}</p>,
                         ul: ({ children }) => <ul className="list-disc pl-4 mb-2 last:mb-0 space-y-1">{children}</ul>,
                         ol: ({ children }) => <ol className="list-decimal pl-4 mb-2 last:mb-0 space-y-1">{children}</ol>,
@@ -136,7 +153,7 @@ export default function ChatBot({ sessionId }: ChatBotProps) {
                 </div>
               </div>
             ))}
-            {sending && (
+            {sending && !streamingText && (
               <div className="flex justify-start">
                 <div className="bg-gray-100 text-gray-500 px-3 py-2 rounded-lg text-sm">
                   回答を生成中...
@@ -147,6 +164,9 @@ export default function ChatBot({ sessionId }: ChatBotProps) {
           </div>
 
           {/* 入力欄 */}
+          {embedded && (
+            <p className="px-3 pt-2 text-xs text-gray-500">氏名など、個人を特定できる情報は書かないでください。</p>
+          )}
           <div className="border-t border-gray-200 px-3 py-2 flex gap-2">
             <input
               ref={inputRef}
@@ -170,7 +190,7 @@ export default function ChatBot({ sessionId }: ChatBotProps) {
       )}
 
       {/* フローティングボタン（閉じている時のみ表示） */}
-      {!isOpen && (
+      {!isOpen && !embedded && (
         <button
           onClick={() => setIsOpen(true)}
           className="w-14 h-14 bg-blue-600 text-white rounded-full shadow-lg hover:bg-blue-700 transition-colors flex items-center justify-center"

@@ -2,12 +2,16 @@
 
 import { useState, useRef, useEffect } from 'react';
 import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 import remarkCjkFriendly from 'remark-cjk-friendly';
-import { sendGptMessage } from '@/lib/api';
+import { markdownTableComponents } from '@/lib/markdownTable';
+import { streamGptMessage } from '@/lib/api';
 
 interface GptChatProps {
   sessionId: string;
   onReset: () => void;
+  // 実験のページでは、ダウンロードと「新しい論文を試す」を出さない
+  experimentMode?: boolean;
 }
 
 interface Message {
@@ -16,16 +20,21 @@ interface Message {
 }
 
 // GPT自由使用条件の対話画面（最初の挨拶は出さず、最初の発話を読者に任せる）
-export default function GptChat({ sessionId, onReset }: GptChatProps) {
+export default function GptChat({ sessionId, onReset, experimentMode = false }: GptChatProps) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  // 生成の途中の回答（届いた分から少しずつ表示する）
+  const [streamingText, setStreamingText] = useState('');
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, sending]);
+    // 対話の枠の中だけをスクロールする（ページ全体は動かさない）
+    const list = listRef.current;
+    if (list) list.scrollTo({ top: list.scrollHeight });
+  }, [messages, sending, streamingText]);
 
   useEffect(() => {
     inputRef.current?.focus();
@@ -40,17 +49,18 @@ export default function GptChat({ sessionId, onReset }: GptChatProps) {
     setSending(true);
 
     try {
-      const response = await sendGptMessage(sessionId, trimmed);
-      setMessages((prev) => [...prev, { role: 'assistant', content: response.reply }]);
+      const reply = await streamGptMessage(sessionId, trimmed, setStreamingText);
+      setMessages((prev) => [...prev, { role: 'assistant', content: reply }]);
     } catch (err: any) {
       setMessages((prev) => [
         ...prev,
         {
           role: 'assistant',
-          content: err.response?.data?.detail || '申し訳ありません。回答の取得に失敗しました。',
+          content: err.message || '申し訳ありません。回答の取得に失敗しました。',
         },
       ]);
     } finally {
+      setStreamingText('');
       setSending(false);
       inputRef.current?.focus();
     }
@@ -68,13 +78,16 @@ export default function GptChat({ sessionId, onReset }: GptChatProps) {
     <div className="space-y-6">
       <div>
         <h2 className="text-2xl font-bold text-gray-800 mb-2">GPT</h2>
-        <p className="text-gray-600">添付した論文について、GPTに自由に質問できます。</p>
+        <p className="text-gray-600">
+          {/* 実験では協力者が論文を添付しないので「添付した」を付けない */}
+          {experimentMode ? '論文について、GPTに自由に質問できます。' : '添付した論文について、GPTに自由に質問できます。'}
+        </p>
       </div>
 
       <div className="bg-gray-50 border border-gray-200 rounded-lg flex flex-col h-[65vh]">
         {/* メッセージ一覧 */}
-        <div className="flex-1 overflow-y-auto px-6 py-4 space-y-4">
-          {messages.map((msg, i) => (
+        <div ref={listRef} className="flex-1 overflow-y-auto px-6 py-4 space-y-4">
+          {(streamingText ? [...messages, { role: 'assistant' as const, content: streamingText }] : messages).map((msg, i) => (
             <div key={i} className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}>
               <div
                 className={`max-w-[85%] px-4 py-3 rounded-lg text-base leading-relaxed ${
@@ -85,8 +98,9 @@ export default function GptChat({ sessionId, onReset }: GptChatProps) {
                   <p className="whitespace-pre-wrap">{msg.content}</p>
                 ) : (
                   <ReactMarkdown
-                    remarkPlugins={[remarkCjkFriendly]}
+                    remarkPlugins={[remarkGfm, remarkCjkFriendly]}
                     components={{
+                      ...markdownTableComponents,
                       p: ({ children }) => <p className="mb-3 last:mb-0">{children}</p>,
                       ul: ({ children }) => <ul className="list-disc pl-5 mb-3 last:mb-0 space-y-1">{children}</ul>,
                       ol: ({ children }) => <ol className="list-decimal pl-5 mb-3 last:mb-0 space-y-1">{children}</ol>,
@@ -112,7 +126,7 @@ export default function GptChat({ sessionId, onReset }: GptChatProps) {
               </div>
             </div>
           ))}
-          {sending && (
+          {sending && !streamingText && (
             <div className="flex justify-start">
               <div className="bg-white border border-gray-200 text-gray-500 px-4 py-3 rounded-lg text-base">
                 回答を生成中...
@@ -123,6 +137,9 @@ export default function GptChat({ sessionId, onReset }: GptChatProps) {
         </div>
 
         {/* 入力欄 */}
+        {experimentMode && (
+          <p className="px-3 pt-2 text-xs text-gray-500 bg-white">氏名など、個人を特定できる情報は書かないでください。</p>
+        )}
         <div className="border-t border-gray-200 p-3 flex gap-2 items-end bg-white rounded-b-lg">
           <textarea
             ref={inputRef}
@@ -144,19 +161,24 @@ export default function GptChat({ sessionId, onReset }: GptChatProps) {
         </div>
       </div>
 
-      <button
-        onClick={onReset}
-        className="w-full py-3 px-6 bg-gray-500 text-white rounded-lg font-semibold hover:bg-gray-600 transition-colors"
-      >
-        新しい論文を試す
-      </button>
+      {!experimentMode && (
+        <button
+          onClick={onReset}
+          className="w-full py-3 px-6 bg-gray-500 text-white rounded-lg font-semibold hover:bg-gray-600 transition-colors"
+        >
+          新しい論文を試す
+        </button>
+      )}
 
-      <div className="bg-green-50 border border-green-200 rounded-lg p-4">
-        <p className="text-sm text-gray-700">
-          <strong>次のステップ:</strong>{' '}
-          元の論文を読みながら、分からないことがあれば自由に質問してください。
-        </p>
-      </div>
+      {/* 実験のページでは出さない */}
+      {!experimentMode && (
+        <div className="bg-green-50 border border-green-200 rounded-lg p-4">
+          <p className="text-sm text-gray-700">
+            <strong>次のステップ:</strong>{' '}
+            元の論文を読みながら、分からないことがあれば自由に質問してください。
+          </p>
+        </div>
+      )}
     </div>
   );
 }
