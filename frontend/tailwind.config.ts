@@ -1,4 +1,5 @@
 import type { Config } from "tailwindcss";
+import typography from "@tailwindcss/typography";
 
 const config: Config = {
   content: [
@@ -14,6 +15,7 @@ const config: Config = {
       },
     },
   },
-  plugins: [],
+  // GPT の出力の見た目（components/Markdown.tsx の prose）
+  plugins: [typography],
 };
 export default config;

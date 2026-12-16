@@ -59,47 +59,115 @@ export const sendGptMessage = async (
 // ---------------------------------------------------------------------------
 // 少しずつ表示する生成（サーバーは1行1つの JSON を返す：{"delta"} を続け、最後に {"done"} か {"error"}）
 // onDelta には、それまでに届いた全文を渡す。戻り値は全文
+//
+// rejoin を付けた生成（前提知識文・平易化・要約）は、届くのが止まったら自動でつなぎ直す。
+// サーバーはこれらを1つのセッションで1回だけ生成し、つなぎ直すと同じ生成に合流して、それまでの分から送り直す。
+// チャット（提案手法・GPT自由使用）は送るたびに新しい回答を作るため、つなぎ直さない（同じ質問が二重になる）。
+// 12-16 本人：平易化の表示が途中で止まって見えた（サーバーは最後まで生成していた。原因は未特定）
 // ---------------------------------------------------------------------------
+const STALL_MS = 20000; // この間なにも届かなければ、止まったとみなす
+const RESUME_STALL_MS = 5000; // 画面に戻ったとき、この間なにも届いていなければ、すぐつなぎ直す
+const MAX_REJOINS = 5;
+const DISCONNECTED = '生成の途中で接続が切れました。ページを開き直してください。';
+
+// つなぎ直せる途切れ（届くのが止まった、接続が切れた）
+class StreamInterrupted extends Error {}
+
+const streamOnce = async (
+  path: string,
+  body: unknown,
+  onDelta: (textSoFar: string) => void,
+  watchStall: boolean
+): Promise<string> => {
+  const controller = new AbortController();
+  let lastDataAt = Date.now();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const armTimer = () => {
+    if (!watchStall) return;
+    clearTimeout(timer);
+    timer = setTimeout(() => controller.abort(), STALL_MS);
+  };
+  // 画面が隠れている間は処理が抑えられることがある。戻ったときに止まっていれば、待たずにつなぎ直す
+  const onVisible = () => {
+    if (document.visibilityState === 'visible' && Date.now() - lastDataAt > RESUME_STALL_MS) controller.abort();
+  };
+  if (watchStall) document.addEventListener('visibilitychange', onVisible);
+  armTimer();
+  try {
+    let res: Response;
+    try {
+      res = await fetch(`${API_BASE_URL}${path}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      });
+    } catch {
+      throw new StreamInterrupted(DISCONNECTED);
+    }
+    if (!res.ok || !res.body) {
+      let detail = '生成に失敗しました';
+      try {
+        detail = (await res.json()).detail || detail;
+      } catch {}
+      throw new StreamError(detail);
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let text = '';
+    for (;;) {
+      let chunk: ReadableStreamReadResult<Uint8Array>;
+      try {
+        chunk = await reader.read();
+      } catch {
+        throw new StreamInterrupted(DISCONNECTED);
+      }
+      const { value, done } = chunk;
+      if (value) {
+        lastDataAt = Date.now();
+        armTimer();
+        buffer += decoder.decode(value, { stream: true });
+      }
+      let nl: number;
+      while ((nl = buffer.indexOf('\n')) >= 0) {
+        const line = buffer.slice(0, nl).trim();
+        buffer = buffer.slice(nl + 1);
+        if (!line) continue;
+        const msg = JSON.parse(line);
+        if (msg.delta) {
+          text += msg.delta;
+          onDelta(text);
+        } else if (msg.error) {
+          throw new StreamError(msg.error);
+        } else if (msg.done) {
+          return text;
+        }
+      }
+      if (done) throw new StreamInterrupted(DISCONNECTED);
+    }
+  } finally {
+    clearTimeout(timer);
+    if (watchStall) document.removeEventListener('visibilitychange', onVisible);
+    controller.abort();
+  }
+};
+
 export const streamText = async (
   path: string,
   body: unknown,
-  onDelta: (textSoFar: string) => void
+  onDelta: (textSoFar: string) => void,
+  { rejoin = false }: { rejoin?: boolean } = {}
 ): Promise<string> => {
-  const res = await fetch(`${API_BASE_URL}${path}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  });
-  if (!res.ok || !res.body) {
-    let detail = '生成に失敗しました';
+  for (let attempt = 0; ; attempt++) {
     try {
-      detail = (await res.json()).detail || detail;
-    } catch {}
-    throw new StreamError(detail);
-  }
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = '';
-  let text = '';
-  for (;;) {
-    const { value, done } = await reader.read();
-    if (value) buffer += decoder.decode(value, { stream: true });
-    let nl: number;
-    while ((nl = buffer.indexOf('\n')) >= 0) {
-      const line = buffer.slice(0, nl).trim();
-      buffer = buffer.slice(nl + 1);
-      if (!line) continue;
-      const msg = JSON.parse(line);
-      if (msg.delta) {
-        text += msg.delta;
-        onDelta(text);
-      } else if (msg.error) {
-        throw new StreamError(msg.error);
-      } else if (msg.done) {
-        return text;
-      }
+      // つなぎ直すと、サーバーはそれまでの全文から送り直す。届いた全文で表示を置き換えるので、二重にはならない
+      return await streamOnce(path, body, onDelta, rejoin);
+    } catch (err) {
+      if (!(err instanceof StreamInterrupted)) throw err;
+      if (!rejoin || attempt >= MAX_REJOINS) throw new StreamError(err.message);
+      console.warn(`生成の受け取りが止まったため、つなぎ直します（${attempt + 1}回目）: ${path}`);
     }
-    if (done) throw new StreamError('生成の途中で接続が切れました。ページを開き直してください。');
   }
 };
 
@@ -107,10 +175,10 @@ export const streamText = async (
 export class StreamError extends Error {}
 
 export const streamPrerequisiteText = (sessionId: string, onDelta: (t: string) => void) =>
-  streamText('/generate-prerequisite-text-stream', { session_id: sessionId }, onDelta);
+  streamText('/generate-prerequisite-text-stream', { session_id: sessionId }, onDelta, { rejoin: true });
 
 export const streamComparisonText = (sessionId: string, task: ComparisonTask, onDelta: (t: string) => void) =>
-  streamText('/generate-comparison-text-stream', { session_id: sessionId, task }, onDelta);
+  streamText('/generate-comparison-text-stream', { session_id: sessionId, task }, onDelta, { rejoin: true });
 
 export const streamChatMessage = (sessionId: string, message: string, onDelta: (t: string) => void) =>
   streamText('/chat-stream', { session_id: sessionId, message }, onDelta);

@@ -1,10 +1,7 @@
 'use client';
 
 import { useState, useRef, useEffect } from 'react';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
-import remarkCjkFriendly from 'remark-cjk-friendly';
-import { markdownTableComponents } from '@/lib/markdownTable';
+import Markdown from '@/components/Markdown';
 import { streamChatMessage } from '@/lib/api';
 
 interface ChatBotProps {
@@ -124,31 +121,7 @@ export default function ChatBot({ sessionId, embedded = false }: ChatBotProps) {
                       </p>
                     ))
                   ) : (
-                    <ReactMarkdown
-                      remarkPlugins={[remarkGfm, remarkCjkFriendly]}
-                      components={{
-                        ...markdownTableComponents,
-                        p: ({ children }) => <p className="mb-2 last:mb-0">{children}</p>,
-                        ul: ({ children }) => <ul className="list-disc pl-4 mb-2 last:mb-0 space-y-1">{children}</ul>,
-                        ol: ({ children }) => <ol className="list-decimal pl-4 mb-2 last:mb-0 space-y-1">{children}</ol>,
-                        li: ({ children }) => <li>{children}</li>,
-                        strong: ({ children }) => <strong className="font-semibold">{children}</strong>,
-                        em: ({ children }) => <em className="italic">{children}</em>,
-                        h1: ({ children }) => <h1 className="font-bold text-base mb-2">{children}</h1>,
-                        h2: ({ children }) => <h2 className="font-bold text-sm mb-2">{children}</h2>,
-                        h3: ({ children }) => <h3 className="font-semibold text-sm mb-1">{children}</h3>,
-                        code: ({ children }) => (
-                          <code className="bg-gray-200 text-gray-900 px-1 py-0.5 rounded text-xs font-mono">{children}</code>
-                        ),
-                        a: ({ href, children }) => (
-                          <a href={href} target="_blank" rel="noopener noreferrer" className="text-blue-600 underline">
-                            {children}
-                          </a>
-                        ),
-                      }}
-                    >
-                      {msg.content}
-                    </ReactMarkdown>
+                    <Markdown text={msg.content} size="sm" />
                   )}
                 </div>
               </div>

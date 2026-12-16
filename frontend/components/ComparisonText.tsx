@@ -1,10 +1,7 @@
 'use client';
 
 import { useState, useEffect } from 'react';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
-import remarkCjkFriendly from 'remark-cjk-friendly';
-import { markdownTableComponents } from '@/lib/markdownTable';
+import Markdown from '@/components/Markdown';
 import { streamComparisonText, ComparisonTask } from '@/lib/api';
 
 // 条件ごとの文言（題名は提案手法とそろえ、結果の見出しと説明だけ変える）
@@ -100,31 +97,7 @@ export default function ComparisonText({ sessionId, task, onReset, experimentMod
           {/* 平易化は本文と同じくらいの長さになるため、前提知識文より表示枠を高くしている */}
           <div className={`bg-gray-50 border border-gray-200 rounded-lg p-6 ${experimentMode ? '' : 'max-h-[70vh] overflow-y-auto'}`}>
             <div className="text-gray-800 leading-relaxed text-base">
-              <ReactMarkdown
-                remarkPlugins={[remarkGfm, remarkCjkFriendly]}
-                components={{
-                  ...markdownTableComponents,
-                  p: ({ children }) => <p className="mb-3 last:mb-0">{children}</p>,
-                  ul: ({ children }) => <ul className="list-disc pl-5 mb-3 last:mb-0 space-y-1">{children}</ul>,
-                  ol: ({ children }) => <ol className="list-decimal pl-5 mb-3 last:mb-0 space-y-1">{children}</ol>,
-                  li: ({ children }) => <li>{children}</li>,
-                  strong: ({ children }) => <strong className="font-semibold">{children}</strong>,
-                  em: ({ children }) => <em className="italic">{children}</em>,
-                  h1: ({ children }) => <h1 className="font-bold text-lg mb-2 mt-3 first:mt-0">{children}</h1>,
-                  h2: ({ children }) => <h2 className="font-bold text-base mb-2 mt-3 first:mt-0">{children}</h2>,
-                  h3: ({ children }) => <h3 className="font-semibold text-sm mb-1 mt-2 first:mt-0">{children}</h3>,
-                  code: ({ children }) => (
-                    <code className="bg-gray-200 text-gray-900 px-1 py-0.5 rounded text-xs font-mono">{children}</code>
-                  ),
-                  a: ({ href, children }) => (
-                    <a href={href} target="_blank" rel="noopener noreferrer" className="text-blue-600 underline">
-                      {children}
-                    </a>
-                  ),
-                }}
-              >
-                {text}
-              </ReactMarkdown>
+              <Markdown text={text} />
             </div>
           </div>
 
