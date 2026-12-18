@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import KnowledgeAssessment from '@/components/KnowledgeAssessment';
+import KnowledgeAssessment, { KNOWLEDGE_CRITERION } from '@/components/KnowledgeAssessment';
 import PrerequisiteText from '@/components/PrerequisiteText';
 import ComparisonText from '@/components/ComparisonText';
 import GptChat from '@/components/GptChat';
@@ -113,10 +113,27 @@ export default function ExperimentPage() {
         } else if (s.completed >= s.rounds.length) {
           setScreen('done');
         } else if (s.active) {
-          setRound(s.active.round);
-          setStage(s.active.stage);
-          setSessionId(s.active.session_id);
-          setScreen('round');
+          const active = s.active;
+          const resume = () => {
+            setRound(active.round);
+            setStage(active.stage);
+            setSessionId(active.session_id);
+            setScreen('round');
+          };
+          // 提案手法の回を知識確認の段階で開き直したときは、用語の抽出を先に済ませる。
+          // 抽出が済んでいれば同じ結果が返り、失敗していればやり直す（失敗したまま知識確認へ進むと、質問が出ずに飛ばされる）
+          if (s.rounds[active.round - 1]?.condition === 'proposed' && active.stage === 'assessment') {
+            setScreen('preparing');
+            extractConcepts(active.session_id)
+              .then(resume)
+              .catch((err) => {
+                console.error('用語の抽出に失敗', err);
+                setError('開始の準備に失敗しました。ページを開き直してください。');
+                setScreen('error');
+              });
+          } else {
+            resume();
+          }
         } else {
           setRound(s.completed + 1);
           setScreen('before');
@@ -162,7 +179,13 @@ export default function ExperimentPage() {
       setStage(res.stage);
       setScreen('round');
     } catch (err: any) {
-      setError(err.response?.data?.detail || '開始に失敗しました。ページを開き直してください。');
+      // 回を始められない理由（順番違いなど、400番台）はそのまま出す。
+      // 論文の読み込みや用語の抽出の失敗（500番台・接続エラー）は、詳しい内容を出さずに開き直す案内だけを出す
+      console.error('回の開始に失敗', err);
+      const status = err.response?.status;
+      setError(status && status < 500 && err.response?.data?.detail
+        ? err.response.data.detail
+        : '開始の準備に失敗しました。ページを開き直してください。');
       setScreen('error');
     } finally {
       startingRef.current = false;
@@ -295,6 +318,20 @@ export default function ExperimentPage() {
             <li key={t}>{t}</li>
           ))}
         </ul>
+        {condition === 'proposed' && (
+          <div className="bg-yellow-50 border border-yellow-200 rounded-lg p-4 space-y-2 text-gray-800 mb-6">
+            <p>
+              <strong>「はい」の目安:</strong> {KNOWLEDGE_CRITERION}
+            </p>
+            <p>
+              <strong>例（「検索エンジン」の場合）</strong>
+            </p>
+            <ul className="list-disc pl-6 space-y-1">
+              <li>はい：「入力した言葉に関係するWebページを探して、一覧で見せてくれる仕組み」のように説明できる</li>
+              <li>いいえ：名前は知っているが、何をするものかは説明できない</li>
+            </ul>
+          </div>
+        )}
         <div className="space-y-2 text-gray-800 mb-6">
           {COMMON_GUIDE.map((t) => (
             <p key={t}>{t}</p>

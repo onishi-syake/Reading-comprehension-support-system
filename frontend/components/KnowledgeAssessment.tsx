@@ -3,6 +3,10 @@
 import { useState, useEffect } from 'react';
 import { getNextQuestion, answerConcept, ConceptQuestion } from '@/lib/api';
 
+// 「はい」と答えてよい基準。実験の開始前の説明（ExperimentPage）でも同じ文を出す
+export const KNOWLEDGE_CRITERION =
+  'その概念が何であるか、何のために使われるかなどを、知らない人に1〜2文で説明できる場合に「はい」を選んでください。名前を聞いたことがあるだけの場合は「いいえ」を選んでください。';
+
 interface KnowledgeAssessmentProps {
   sessionId: string;
   onComplete: () => void;
@@ -36,7 +40,9 @@ export default function KnowledgeAssessment({
         setCurrentQuestion(response.question);
       }
     } catch (err: any) {
-      setError(err.response?.data?.detail || '質問の取得に失敗しました');
+      // 失敗の詳しい内容は画面に出さず、開き直す案内だけを出す
+      console.error('質問の取得に失敗', err);
+      setError('質問の取得に失敗しました。ページを開き直してください。');
     } finally {
       setLoading(false);
     }
@@ -56,7 +62,8 @@ export default function KnowledgeAssessment({
       // 次の質問を取得
       await fetchNextQuestion();
     } catch (err: any) {
-      setError(err.response?.data?.detail || '回答の送信に失敗しました');
+      console.error('回答の送信に失敗', err);
+      setError('回答の送信に失敗しました。ページを開き直してください。');
       setLoading(false);
     }
   };
@@ -116,7 +123,10 @@ export default function KnowledgeAssessment({
         </div>
       )}
 
-      <div className="bg-yellow-50 border border-yellow-200 rounded-lg p-4">
+      <div className="bg-yellow-50 border border-yellow-200 rounded-lg p-4 space-y-2">
+        <p className="text-sm text-gray-700">
+          <strong>「はい」の目安:</strong> {KNOWLEDGE_CRITERION}
+        </p>
         <p className="text-sm text-gray-700">
           <strong>ヒント:</strong>{' '}
           正直に回答してください。理解していない概念については、適切な前提知識を提供します。

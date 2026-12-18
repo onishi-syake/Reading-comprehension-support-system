@@ -58,7 +58,9 @@ export default function ComparisonText({ sessionId, task, onReset, experimentMod
       setText(full);
       setGenerating(false);
     } catch (err: any) {
-      setError(err.message || labels.error);
+      // 失敗の詳しい内容は画面に出さず、開き直す案内だけを出す
+      console.error(labels.error, err);
+      setError(`${labels.error}。ページを開き直してください。`);
     } finally {
       setLoading(false);
     }

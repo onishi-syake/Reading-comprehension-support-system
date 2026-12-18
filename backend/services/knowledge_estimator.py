@@ -17,6 +17,8 @@ class KnowledgeEstimator:
         self.client = AsyncOpenAI(api_key=os.getenv("OPENAI_API_KEY"))
         self.model = LLM_MODEL
         self.normalizer = ConceptNormalizer()
+        # やり直しても失敗した処理（処理, 概念, エラー）。呼び出し側が記録シートに残す
+        self.failures: list = []
 
     def _extract_json(self, text: str) -> dict | list:
         """
@@ -135,7 +137,9 @@ class KnowledgeEstimator:
             )
             return "はい" in answer
 
-        except Exception:
+        except Exception as e:
+            # 判定できなかった概念は基礎的でないとみなして質問する（失敗は記録する）
+            self.failures.append(("基礎概念の判定", concept, str(e)))
             return False
 
     async def extract_main_concepts(self, paper_content: str) -> Dict[str, str]:

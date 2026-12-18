@@ -49,11 +49,13 @@ export default function GptChat({ sessionId, onReset, experimentMode = false }: 
       const reply = await streamGptMessage(sessionId, trimmed, setStreamingText);
       setMessages((prev) => [...prev, { role: 'assistant', content: reply }]);
     } catch (err: any) {
+      console.error('回答の取得に失敗', err);
       setMessages((prev) => [
         ...prev,
         {
           role: 'assistant',
-          content: err.message || '申し訳ありません。回答の取得に失敗しました。',
+          // 失敗の詳しい内容は画面に出さず、送り直す案内だけを出す
+          content: '回答の取得に失敗しました。もう一度質問してください。',
         },
       ]);
     } finally {

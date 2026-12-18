@@ -169,13 +169,21 @@ async def extract_concepts(data: SessionData):
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"概念抽出エラー: {str(e)}")
 
+def _record_llm_failures(session_id: str, session: dict, estimator: KnowledgeEstimator) -> None:
+    """未知概念検出で、やり直しても失敗した処理を記録シートに残す（動きは変えない）"""
+    for process, concept, error in estimator.failures:
+        recorder.record("llm_failure", session_id, session, "proposed",
+                        process=process, concept=concept, error=error)
+    estimator.failures.clear()
+
+
 async def generate_prerequisites_in_background(session_id: str, concept: str):
     """理解されなかった概念の前提概念をバックグラウンドで生成する"""
     session = sessions.get(session_id)
     if not session:
         return
+    estimator = KnowledgeEstimator()
     try:
-        estimator = KnowledgeEstimator()
         prerequisites = await estimator.update_knowledge_graph(
             concept,
             session["knowledge_graph"],
@@ -203,6 +211,10 @@ async def generate_prerequisites_in_background(session_id: str, concept: str):
                 session["fundamental_concepts"].append(normalized)
     except Exception as e:
         print(f"前提概念生成エラー (concept={concept}): {e}")
+        # やり直しても失敗した。この概念には前提概念が付かないまま知識確認が続く
+        estimator.failures.append(("前提概念の生成", concept, str(e)))
+    finally:
+        _record_llm_failures(session_id, session, estimator)
 
 
 async def wait_for_pending_prerequisites(session: dict):
@@ -220,6 +232,11 @@ async def get_next_question(data: SessionData):
         session = sessions.get(data.session_id)
         if not session:
             raise HTTPException(status_code=404, detail=SESSION_EXPIRED_MESSAGE)
+
+        # 用語の抽出が済んでいないのに「質問は残っていない」と返すと、知識確認を飛ばして
+        # 未知概念なしの前提知識文へ進んでしまう（12-18 に、抽出の失敗後に開き直して起きた）。抽出を先に済ませるよう求める
+        if not session["current_concepts"]:
+            raise HTTPException(status_code=409, detail="専門用語の抽出が済んでいません。ページを開き直してください。")
 
         estimator = KnowledgeEstimator()
 
@@ -245,6 +262,9 @@ async def get_next_question(data: SessionData):
                 session["concept_supplements"],
                 session["fundamental_concepts"]
             )
+
+        # 質問を探す途中の基礎概念の判定で、やり直しても失敗したものを記録する
+        _record_llm_failures(data.session_id, session, estimator)
 
         if question is None:
             return {"finished": True, "question": None}

@@ -44,7 +44,9 @@ export default function PrerequisiteText({
       setGenerating(false);
       onLoaded?.();
     } catch (err: any) {
-      setError(err.message || '前提知識文の生成に失敗しました');
+      // 失敗の詳しい内容は画面に出さず、開き直す案内だけを出す
+      console.error('前提知識文の生成に失敗', err);
+      setError('前提知識文の生成に失敗しました。ページを開き直してください。');
     } finally {
       setLoading(false);
     }
