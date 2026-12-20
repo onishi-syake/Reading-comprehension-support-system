@@ -6,6 +6,7 @@ import {
   QuestionnaireItem,
   getConsentItems,
   getQuestionnaire,
+  registerParticipant,
   sendConsent,
   submitQuestionnaire,
 } from '@/lib/api';
@@ -24,12 +25,16 @@ function toParagraph(lines: string[]): string[] {
   return out;
 }
 
+// pid が空のとき（共通の URL から来た人）は、同意した時点でサーバーが ID を割り振る（onDone の2つ目の引数）。
+// 同意しなかったときはサーバーに何も送らない（ID を割り振らず、記録も残さない）
 export function ConsentScreen({
   pid,
+  test = false,
   onDone,
 }: {
   pid: string;
-  onDone: (consented: boolean) => void;
+  test?: boolean;
+  onDone: (consented: boolean, assignedPid?: string) => void;
 }) {
   const [consent, setConsent] = useState<ConsentItems | null>(null);
   const [checked, setChecked] = useState<Set<number>>(new Set());
@@ -55,10 +60,20 @@ export function ConsentScreen({
 
   const answer = async (agree: boolean) => {
     if (!agree && !window.confirm('同意しない場合、実験はここで終わります。よろしいですか？')) return;
+    if (!pid && !agree) {
+      onDone(false);
+      return;
+    }
     setSending(true);
     setError('');
     try {
-      const res = await sendConsent(pid, agree, Array.from(checked).sort((a, b) => a - b));
+      const items = Array.from(checked).sort((a, b) => a - b);
+      if (!pid) {
+        const res = await registerParticipant(items, test);
+        onDone(res.consented, res.pid);
+        return;
+      }
+      const res = await sendConsent(pid, agree, items);
       onDone(res.consented);
     } catch (err: any) {
       setError(err.response?.data?.detail || '送信に失敗しました。もう一度押してください。');
@@ -229,6 +244,36 @@ export function QuestionnaireScreen({ pid, onDone }: { pid: string; onDone: () =
       {missing.length > 0 && (
         <p className="text-sm text-gray-500 mt-2 text-center">必須の項目にすべて答えると、送信できます。</p>
       )}
+    </div>
+  );
+}
+
+// 共通の URL から来た人に、同意の前に参加の条件を確かめる画面。回答はどこにも送らず、記録もしない
+export const ELIGIBILITY_OPTIONS = ['5本未満（読んだことがない場合を含む）', '5本以上'] as const;
+
+export function EligibilityScreen({ onDone }: { onDone: (eligible: boolean) => void }) {
+  const [answer, setAnswer] = useState<number | null>(null);
+  return (
+    <div>
+      <h2 className="text-2xl font-bold text-gray-800 mb-6">参加の条件の確認</h2>
+      <fieldset className="mb-8">
+        <legend className="font-semibold text-gray-800 mb-3">これまでに、情報科学の論文を何本読んだことがありますか。</legend>
+        <div className="space-y-2">
+          {ELIGIBILITY_OPTIONS.map((opt, i) => (
+            <label key={opt} className="flex items-center gap-3 text-gray-800 cursor-pointer">
+              <input type="radio" name="eligibility" checked={answer === i} onChange={() => setAnswer(i)} />
+              {opt}
+            </label>
+          ))}
+        </div>
+      </fieldset>
+      <button
+        onClick={() => answer !== null && onDone(answer === 0)}
+        disabled={answer === null}
+        className="w-full py-3 px-6 rounded-lg font-semibold text-white bg-blue-600 hover:bg-blue-700 transition-colors disabled:bg-gray-300 disabled:cursor-not-allowed"
+      >
+        次へ
+      </button>
     </div>
   );
 }

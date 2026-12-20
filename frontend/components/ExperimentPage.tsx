@@ -7,7 +7,7 @@ import ComparisonText from '@/components/ComparisonText';
 import GptChat from '@/components/GptChat';
 import ChatBot from '@/components/ChatBot';
 import ComprehensionTest from '@/components/ComprehensionTest';
-import { ConsentScreen, QuestionnaireScreen } from '@/components/ExperimentIntro';
+import { ConsentScreen, EligibilityScreen, QuestionnaireScreen } from '@/components/ExperimentIntro';
 import {
   ExperimentCondition,
   ExperimentEvent,
@@ -22,14 +22,23 @@ import {
   startExperimentRound,
 } from '@/lib/api';
 
-// 評価実験のページ（/experiment?pid=P01）。協力者は URL を開き、5回の「説明 → 読解 → テスト」を1人で進める。
+// 評価実験のページ。協力者は URL を開き、5回の「説明 → 読解 → テスト」を1人で進める。
 // 休憩は、テストを終えてから次の回の「開始」を押すまでの間だけ取れる。
+// - 共通の URL（/experiment）：参加の条件の確認 → 同意 の順に進み、同意した時点で協力者ID が割り振られる。
+//   割り振られた ID はブラウザに覚えさせ、URL を /experiment?pid=P31 のように書き換える。
+//   同じブラウザで共通の URL を開き直したときは、覚えた ID の続きから進める
+// - /experiment?test=1：動作確認用。共通の URL と同じ流れで、T で始まる ID をテスト用のシートに割り振る
+// - /experiment?pid=P01：割り当てのシートにある ID の続きから進める
 
 const PAPER_WINDOW_NAME = 'experiment-paper';
+// 共通の URL で割り振られた ID を覚えておく場所（動作確認用とは分ける）
+const storedPidKey = (test: boolean) => (test ? 'experiment_pid_test' : 'experiment_pid');
 
 type Screen =
   | 'loading'
   | 'error'
+  | 'eligibility'
+  | 'ineligible'
   | 'consent'
   | 'questionnaire'
   | 'declined'
@@ -81,6 +90,7 @@ const COMMON_RULES = [
 
 export default function ExperimentPage() {
   const [pid, setPid] = useState('');
+  const [testMode, setTestMode] = useState(false);
   const [status, setStatus] = useState<ExperimentStatus | null>(null);
   const [screen, setScreen] = useState<Screen>('loading');
   const [error, setError] = useState('');
@@ -91,59 +101,109 @@ export default function ExperimentPage() {
   // 論文は別のウィンドウで開く。「読み終えた」でそのウィンドウを閉じる
   const paperWindowRef = useRef<Window | null>(null);
 
-  // 最初に、割り当てと進み具合を読む（同じ URL を開き直したら続きから）
+  // 割り当てと進み具合から、次に出す画面を決める（同じ URL を開き直したら続きから）
+  const route = useCallback((s: ExperimentStatus) => {
+    setStatus(s);
+    // 初めて開いたときは、同意 → 事前アンケート → 1回目、の順に進む
+    if (s.consented === false) {
+      setScreen('declined');
+    } else if (s.consented === null) {
+      setScreen('consent');
+    } else if (!s.questionnaire_done) {
+      setScreen('questionnaire');
+    } else if (s.completed >= s.rounds.length) {
+      setScreen('done');
+    } else if (s.active) {
+      const active = s.active;
+      const resume = () => {
+        setRound(active.round);
+        setStage(active.stage);
+        setSessionId(active.session_id);
+        setScreen('round');
+      };
+      // 提案手法の回を知識確認の段階で開き直したときは、用語の抽出を先に済ませる。
+      // 抽出が済んでいれば同じ結果が返り、失敗していればやり直す（失敗したまま知識確認へ進むと、質問が出ずに飛ばされる）
+      if (s.rounds[active.round - 1]?.condition === 'proposed' && active.stage === 'assessment') {
+        setScreen('preparing');
+        extractConcepts(active.session_id)
+          .then(resume)
+          .catch((err) => {
+            console.error('用語の抽出に失敗', err);
+            setError('開始の準備に失敗しました。ページを開き直してください。');
+            setScreen('error');
+          });
+      } else {
+        resume();
+      }
+    } else {
+      setRound(s.completed + 1);
+      setScreen('before');
+    }
+  }, []);
+
+  // 共通の URL で割り振った（または覚えていた）ID に切り替える。URL を ?pid=… に書き換える
+  const adoptPid = (id: string, test: boolean) => {
+    try {
+      window.localStorage.setItem(storedPidKey(test), id);
+    } catch {
+      // 覚えられなくても、書き換えた URL から開き直せる
+    }
+    window.history.replaceState(null, '', `${window.location.pathname}?pid=${encodeURIComponent(id)}`);
+    setPid(id);
+  };
+
+  const loadError = (err: any) => {
+    setError(err.response?.data?.detail || '読み込みに失敗しました。時間をおいて開き直してください。');
+    setScreen('error');
+  };
+
+  // 最初に、割り当てと進み具合を読む
   useEffect(() => {
     const id = participantId();
-    setPid(id);
-    if (!id) {
-      setError('URL に協力者IDがありません。送られてきた URL をそのまま開いてください。');
-      setScreen('error');
+    if (id) {
+      setPid(id);
+      getExperimentStatus(id).then(route).catch(loadError);
       return;
     }
+    // 共通の URL：このブラウザで割り振った ID があれば続きから、なければ参加の条件の確認から
+    const test = new URLSearchParams(window.location.search).get('test') === '1';
+    setTestMode(test);
+    let stored = '';
+    try {
+      stored = window.localStorage.getItem(storedPidKey(test)) ?? '';
+    } catch {
+      stored = '';
+    }
+    if (!stored) {
+      setScreen('eligibility');
+      return;
+    }
+    getExperimentStatus(stored)
+      .then((s) => {
+        adoptPid(stored, test);
+        route(s);
+      })
+      .catch((err) => {
+        if (err.response?.status === 404) {
+          window.localStorage.removeItem(storedPidKey(test));
+          setScreen('eligibility');
+        } else {
+          loadError(err);
+        }
+      });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // 同意した時点で割り振られた ID に切り替え、事前アンケートへ進む
+  const handleRegistered = (id: string) => {
+    adoptPid(id, testMode);
     getExperimentStatus(id)
       .then((s) => {
         setStatus(s);
-        // 初めて開いたときは、同意 → 事前アンケート → 1回目、の順に進む
-        if (s.consented === false) {
-          setScreen('declined');
-        } else if (s.consented === null) {
-          setScreen('consent');
-        } else if (!s.questionnaire_done) {
-          setScreen('questionnaire');
-        } else if (s.completed >= s.rounds.length) {
-          setScreen('done');
-        } else if (s.active) {
-          const active = s.active;
-          const resume = () => {
-            setRound(active.round);
-            setStage(active.stage);
-            setSessionId(active.session_id);
-            setScreen('round');
-          };
-          // 提案手法の回を知識確認の段階で開き直したときは、用語の抽出を先に済ませる。
-          // 抽出が済んでいれば同じ結果が返り、失敗していればやり直す（失敗したまま知識確認へ進むと、質問が出ずに飛ばされる）
-          if (s.rounds[active.round - 1]?.condition === 'proposed' && active.stage === 'assessment') {
-            setScreen('preparing');
-            extractConcepts(active.session_id)
-              .then(resume)
-              .catch((err) => {
-                console.error('用語の抽出に失敗', err);
-                setError('開始の準備に失敗しました。ページを開き直してください。');
-                setScreen('error');
-              });
-          } else {
-            resume();
-          }
-        } else {
-          setRound(s.completed + 1);
-          setScreen('before');
-        }
+        setScreen('questionnaire');
       })
-      .catch((err) => {
-        setError(err.response?.data?.detail || '読み込みに失敗しました。時間をおいて開き直してください。');
-        setScreen('error');
-      });
-  }, []);
+      .catch(loadError);
+  };
 
   const condition = status?.rounds[round - 1]?.condition;
 
@@ -266,10 +326,34 @@ export default function ExperimentPage() {
     );
   }
 
+  if (screen === 'eligibility') {
+    return (
+      <Centered>
+        <EligibilityScreen onDone={(eligible) => setScreen(eligible ? 'consent' : 'ineligible')} />
+      </Centered>
+    );
+  }
+
+  if (screen === 'ineligible') {
+    return (
+      <Centered>
+        <h2 className="text-2xl font-bold text-gray-800 mb-4">実験は終了です</h2>
+        <p className="text-gray-700">参加の条件に当てはまらないため、ここで終了します。ご協力ありがとうございました。</p>
+      </Centered>
+    );
+  }
+
   if (screen === 'consent') {
     return (
       <Centered>
-        <ConsentScreen pid={pid} onDone={(ok) => setScreen(ok ? 'questionnaire' : 'declined')} />
+        <ConsentScreen
+          pid={pid}
+          test={testMode}
+          onDone={(ok, assignedPid) => {
+            if (ok && assignedPid) handleRegistered(assignedPid);
+            else setScreen(ok ? 'questionnaire' : 'declined');
+          }}
+        />
       </Centered>
     );
   }
@@ -277,6 +361,7 @@ export default function ExperimentPage() {
   if (screen === 'questionnaire') {
     return (
       <Centered>
+        <ParticipantIdNote pid={pid} />
         <QuestionnaireScreen pid={pid} onDone={() => setScreen('before')} />
       </Centered>
     );
@@ -310,6 +395,7 @@ export default function ExperimentPage() {
           第{round}回（全{total}回）
         </p>
         <h2 className="text-2xl font-bold text-gray-800 mb-6">この回の進め方</h2>
+        <ParticipantIdNote pid={pid} />
         {round > 1 && (
           <div className="bg-blue-50 border border-blue-200 text-blue-900 px-4 py-3 rounded mb-6">
             ここで休憩を取ってかまいません。準備ができたら「開始」を押してください。
@@ -492,6 +578,24 @@ function PaymentFormLink({ pid }: { pid: string }) {
       >
         謝金の手続きのフォームを開く
       </a>
+    </div>
+  );
+}
+
+// 協力者ID と、開き直すときの URL（事前アンケートと各回の開始前に出す）
+function ParticipantIdNote({ pid }: { pid: string }) {
+  const [url, setUrl] = useState('');
+  useEffect(() => {
+    setUrl(`${window.location.origin}${window.location.pathname}?pid=${encodeURIComponent(pid)}`);
+  }, [pid]);
+  if (!pid) return null;
+  return (
+    <div className="bg-gray-50 border border-gray-300 rounded px-4 py-3 mb-6 text-gray-800">
+      <p className="font-semibold">あなたの協力者IDは {pid} です。</p>
+      <p className="text-sm mt-1">
+        この画面を開き直すときは、このページのURL（協力者ID: {pid}）を使ってください。
+      </p>
+      {url && <p className="text-sm mt-1 break-all text-gray-600">{url}</p>}
     </div>
   );
 }

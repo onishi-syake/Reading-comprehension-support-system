@@ -316,8 +316,19 @@ export interface ConsentItems {
   statement: string;
 }
 
+// pid が空のとき（共通の URL から来て、まだ ID がないとき）は pid を付けずに読む
 export const getConsentItems = async (pid: string): Promise<ConsentItems> => {
-  const response = await api.get('/experiment/consent-items', { params: { pid } });
+  const response = await api.get('/experiment/consent-items', { params: pid ? { pid } : {} });
+  return response.data;
+};
+
+// 共通の URL から来た人が同意したときに呼ぶ。協力者ID が割り振られて返る。
+// test：動作確認用（T で始まる ID をテスト用のシートに割り振る）
+export const registerParticipant = async (
+  checkedItems: number[],
+  test: boolean
+): Promise<{ pid: string; consented: boolean }> => {
+  const response = await api.post('/experiment/register', { checked_items: checkedItems, test });
   return response.data;
 };
 

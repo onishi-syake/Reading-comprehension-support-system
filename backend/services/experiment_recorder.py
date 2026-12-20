@@ -217,6 +217,32 @@ class ExperimentRecorder:
                     return
                 await self._add_sheet(client, sheet, rows)
 
+    async def append_rows_now(self, sheet: str, header: list, rows: list) -> None:
+        """行をすぐに（ためずに）追記する。シートがなければ見出しを付けて作る。
+        見出しの列が header より少なければ、足りない見出しを1行目の右に足す（既存の値は書き換えない）。
+        割り当てのシートに、同意した人の ID を書くのに使う（書けたことを確かめてから ID を返すため）"""
+        if not self.spreadsheet_id:
+            return
+        async with self._write_lock:
+            async with httpx.AsyncClient(timeout=30) as client:
+                if not await self._sheet_exists(client, sheet):
+                    await self._add_sheet(client, sheet, [header])
+                else:
+                    res = await self._request(client, "GET",
+                                              f"{SHEETS_API}/{self.spreadsheet_id}/values/{quote(sheet)}!1:1")
+                    res.raise_for_status()
+                    first = (res.json().get("values") or [[]])[0]
+                    if len(first) < len(header):
+                        res = await self._request(
+                            client, "PUT",
+                            f"{SHEETS_API}/{self.spreadsheet_id}/values/{quote(sheet)}!A1?valueInputOption=RAW",
+                            json={"values": [first + header[len(first):]]})
+                        res.raise_for_status()
+                url = (f"{SHEETS_API}/{self.spreadsheet_id}/values/{quote(sheet)}!A1:append"
+                       "?valueInputOption=RAW&insertDataOption=INSERT_ROWS")
+                res = await self._request(client, "POST", url, json={"values": rows})
+                res.raise_for_status()
+
     async def _get_token(self, client: httpx.AsyncClient) -> str:
         async with self._lock:
             if self._token and time.time() < self._token_expires_at - 60:

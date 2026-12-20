@@ -771,9 +771,10 @@ async def experiment_consent_pdf(pid: str):
 
 
 @app.get("/experiment/consent-items")
-async def experiment_consent_items(pid: str):
-    """同意の画面の確認項目"""
-    await _experiment_participant(pid)
+async def experiment_consent_items(pid: str = ""):
+    """同意の画面の確認項目。共通の URL から来た人（まだ ID がない）は pid なしで読む"""
+    if pid.strip():
+        await _experiment_participant(pid)
     return experiment_plan.load_consent()
 
 
@@ -791,6 +792,25 @@ async def experiment_consent(data: ConsentData):
                         checked_items=sorted(set(data.checked_items)))
         progress["consented"] = data.agree
     return {"consented": progress["consented"]}
+
+
+class RegisterData(BaseModel):
+    checked_items: List[int] = []  # 印を付けた確認項目の番号（1から）
+    test: bool = False  # 動作確認用（T で始まる ID を、テスト用のシートに割り振る）
+
+
+@app.post("/experiment/register")
+async def experiment_register(data: RegisterData):
+    """共通の URL から来た人が同意したときに、協力者ID と順番を割り振り、同意を記録する。
+    同意しなかった人や参加の条件に当てはまらなかった人は、ここを呼ばない（ID を割り振らず、何も記録しない）"""
+    total = experiment_plan.consent_check_count()
+    checked = sorted(set(data.checked_items))
+    if checked != list(range(1, total + 1)):
+        raise HTTPException(status_code=400, detail="すべての項目に印を付けてください。")
+    pid, order_no = await experiment_state.assign_new_participant(data.test)
+    recorder.record("consent", "", {"participant_id": pid}, "", agree=True, checked_items=checked)
+    experiment_state.participants[pid]["consented"] = True
+    return {"pid": pid, "consented": True}
 
 
 @app.get("/experiment/payment-form")

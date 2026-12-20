@@ -6,14 +6,20 @@
 - 協力者ID と順番（1〜10）の対応は、スプレッドシートの「割り当て」シートに書く。
   シートがなければ P01〜P30 を順番1〜10に3周で対応させて作る。途中でやめた人が出たら、
   実験者が新しい ID を足して同じ順番を書く
+- 共通の URL（/experiment）から来た人は、同意した時点で ID を自動で割り振る（assign_new_participant）。
+  ID は割り当てのシートにある最大の番号の次、順番はそれまでに割り振った人数が最も少ないもの（同数なら小さい番号）。
+  割り振った行には3列目に時刻を書く。人数として数えるのは、3列目に時刻がある行と、
+  同意のシートに「同意する」がある ID だけ（シートの初期値として作った P01〜P30 などの行は、使われるまで数えない）
 - 進み具合（何回目まで終えたか、今どの回のどの段階か）はメモリに持ち、
   再起動で消えたときは「時刻」シートの「テスト完了」の行から終えた回数を戻す
 """
+import asyncio
 import json
 import re
+from datetime import datetime
 from pathlib import Path
 
-from services.experiment_recorder import recorder, sheet_name, is_test_participant
+from services.experiment_recorder import recorder, sheet_name, is_test_participant, JST
 
 # 条件（A〜E）。順番の表の 0〜4 に対応する
 CONDITIONS = ["proposed", "simplify", "summarize", "gpt", "original"]
@@ -42,6 +48,7 @@ BASE = [0, 1, 4, 2, 3]
 ASSIGNMENT_SHEET = "割り当て"
 DEFAULT_PARTICIPANTS = 30
 DEFAULT_TEST_PARTICIPANTS = 10  # テスト用の ID（T01〜T10）
+ASSIGNMENT_HEADER = ["協力者ID", "順番", "割り振った時刻"]
 
 
 def sequence(order_no: int) -> list:
@@ -61,10 +68,53 @@ def default_order(participant_id: str):
     return (int(m.group(1)) - 1) % ORDER_COUNT + 1
 
 
+def plan_assignment(rows: list, agreed_ids: set, prefix: str):
+    """次に割り振る (協力者ID, 順番) を決める。
+    rows：割り当てのシートの行（見出しを除く）、agreed_ids：同意のシートで「同意する」の ID、prefix：P か T"""
+    max_no = 0
+    counts = {n: 0 for n in range(1, ORDER_COUNT + 1)}
+    for row in rows:
+        pid = row[0].strip() if row else ""
+        m = re.fullmatch(re.escape(prefix) + r"(\d+)", pid)
+        if not m:
+            continue
+        max_no = max(max_no, int(m.group(1)))
+        order = row[1].strip() if len(row) >= 2 else ""
+        used = (len(row) >= 3 and row[2].strip()) or pid in agreed_ids
+        if used and order.isdigit() and int(order) in counts:
+            counts[int(order)] += 1
+    order_no = min(counts, key=lambda n: (counts[n], n))
+    return f"{prefix}{max_no + 1:02d}", order_no
+
+
 class ExperimentState:
     def __init__(self):
         self.orders: dict = {}        # 協力者ID → 順番
         self.participants: dict = {}  # 協力者ID → {"completed": 終えた回数, "active": 今の回の情報 or None}
+        # 同意した人に ID を割り振る処理を、1人ずつ順に行う（同時に同意しても同じ ID にならないように）
+        self._assign_lock = asyncio.Lock()
+        self._local_rows: list = []   # 手元での開発（スプレッドシートなし）で割り振った行
+
+    async def assign_new_participant(self, test: bool):
+        """同意した人に、新しい協力者ID と順番を割り振り、割り当てのシートに書く。(ID, 順番) を返す"""
+        prefix = "T" if test else "P"
+        async with self._assign_lock:
+            now = datetime.now(JST).isoformat(timespec="seconds")
+            if not recorder.spreadsheet_id:
+                pid, order_no = plan_assignment(
+                    [r for r in self._local_rows if r[0].startswith(prefix)], set(), prefix)
+                self._local_rows.append([pid, str(order_no), now])
+            else:
+                assignment_sheet = sheet_name(ASSIGNMENT_SHEET, prefix)
+                rows = (await recorder.read_sheet(assignment_sheet))[1:]
+                agreed = {row[1] for row in (await recorder.read_sheet(sheet_name("同意", prefix)))[1:]
+                          if len(row) >= 7 and row[6] == "同意する"}
+                pid, order_no = plan_assignment(rows, agreed, prefix)
+                await recorder.append_rows_now(assignment_sheet, ASSIGNMENT_HEADER, [[pid, str(order_no), now]])
+            self.orders[pid] = order_no
+            self.participants[pid] = {"completed": 0, "active": None,
+                                      "consented": None, "questionnaire_done": False}
+            return pid, order_no
 
     async def get_order(self, participant_id: str):
         """協力者ID の順番を返す。登録されていなければ None"""
