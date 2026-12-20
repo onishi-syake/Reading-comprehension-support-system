@@ -50,7 +50,7 @@ type Screen =
 // 各回の開始前に出す、条件ごとの説明（条件の名前は協力者に見せない）
 const CONDITION_GUIDE: Record<ExperimentCondition, string[]> = {
   proposed: [
-    'はじめに、論文に出てくる用語について、自分の言葉で説明できるかどうかを1つずつ質問します。説明できるかどうかを、正直に答えてください。',
+    'はじめに、論文に出てくる用語について、自分の言葉で説明できるかどうかを1つずつ質問します。「はい」か「いいえ」で、正直に答えてください。',
     'その後、論文を読むために必要な知識を、あなたに合わせて説明した文章（前提知識文）が表示されます。前提知識文を読んでから、論文を読んでください。',
     '「論文を開く」は、前提知識文が表示されると押せるようになります。',
     '前提知識文や論文を読んでいる間は、前提知識文の右側（画面の幅が狭いときは下）にあるチャットで、分からないことを質問できます。',
@@ -402,24 +402,27 @@ export default function ExperimentPage() {
           </div>
         )}
         <ul className="list-disc pl-6 space-y-2 text-gray-800 mb-6">
-          {CONDITION_GUIDE[condition].map((t) => (
-            <li key={t}>{t}</li>
+          {CONDITION_GUIDE[condition].map((t, i) => (
+            <li key={t}>
+              {t}
+              {/* 提案手法の回は、質問の答え方の直後に「はい」の目安と例を置く */}
+              {condition === 'proposed' && i === 0 && (
+                <div className="bg-yellow-50 border border-yellow-200 rounded-lg p-4 space-y-2 mt-3">
+                  <p>
+                    <strong>「はい」の目安:</strong> {KNOWLEDGE_CRITERION}
+                  </p>
+                  <p>
+                    <strong>例（「検索エンジン」の場合）</strong>
+                  </p>
+                  <ul className="list-disc pl-6 space-y-1">
+                    <li>はい：「入力した言葉に関係するWebページを探して、一覧で見せてくれる仕組み」のように説明できる</li>
+                    <li>いいえ：名前は知っているが、何をするものかは説明できない</li>
+                  </ul>
+                </div>
+              )}
+            </li>
           ))}
         </ul>
-        {condition === 'proposed' && (
-          <div className="bg-yellow-50 border border-yellow-200 rounded-lg p-4 space-y-2 text-gray-800 mb-6">
-            <p>
-              <strong>「はい」の目安:</strong> {KNOWLEDGE_CRITERION}
-            </p>
-            <p>
-              <strong>例（「検索エンジン」の場合）</strong>
-            </p>
-            <ul className="list-disc pl-6 space-y-1">
-              <li>はい：「入力した言葉に関係するWebページを探して、一覧で見せてくれる仕組み」のように説明できる</li>
-              <li>いいえ：名前は知っているが、何をするものかは説明できない</li>
-            </ul>
-          </div>
-        )}
         <div className="space-y-2 text-gray-800 mb-6">
           {COMMON_GUIDE.map((t) => (
             <p key={t}>{t}</p>
