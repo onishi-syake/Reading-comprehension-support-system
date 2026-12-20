@@ -177,6 +177,13 @@ class ExperimentRecorder:
                             "participant_id": entry.get("participant_id"),
                             "timestamp": entry.get("timestamp"), "error": str(e)}}, ensure_ascii=False), flush=True)
 
+    async def flush_now(self) -> None:
+        """止まる直前に、たまった記録をすぐ書く"""
+        if self._flusher is not None and not self._flusher.done():
+            await self._flusher
+        if self._pending:
+            await self._flush_loop()
+
     async def _request(self, client: httpx.AsyncClient, method: str, url: str, **kwargs) -> httpx.Response:
         """Sheets API を呼ぶ。上限（429）・一時的なエラー・通信の失敗のときは、間を空けて再試行する。
         400（シートがないなど）はそのまま返す"""

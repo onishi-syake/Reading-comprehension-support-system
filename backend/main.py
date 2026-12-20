@@ -18,6 +18,7 @@ from services.llm_config import LLM_MODEL
 from services.llm_stream import StreamJob, complete
 from services import experiment_plan
 from services.experiment_plan import state as experiment_state
+from services import state_store
 
 load_dotenv()
 
@@ -215,6 +216,8 @@ async def generate_prerequisites_in_background(session_id: str, concept: str):
         # やり直しても失敗した。この概念には前提概念が付かないまま知識確認が続く
         estimator.failures.append(("前提概念の生成", concept, str(e)))
     finally:
+        # 生成を終えた概念（サーバーが再起動したときに、終えていないものだけ生成し直すため）
+        session.setdefault("prereq_processed", []).append(concept)
         _record_llm_failures(session_id, session, estimator)
 
 
@@ -906,7 +909,40 @@ async def experiment_test_submit(data: TestSubmitData):
     return {"stage": "done"}
 
 
+def _resume_prerequisites(session_id: str, concept: str) -> None:
+    session = sessions[session_id]
+    task = asyncio.create_task(generate_prerequisites_in_background(session_id, concept))
+    session.setdefault("pending_tasks", []).append(task)
+
+
+@app.on_event("startup")
+async def _restore_state():
+    """サーバーが再起動したときに、保存した読解中の状態を読み戻し、定期的な保存を始める"""
+    if not state_store.STATE_DIR:
+        return
+    try:
+        state_store.load(sessions, experiment_state, _resume_prerequisites)
+    except Exception as e:
+        print(f"状態の読み戻しに失敗しました: {e}", flush=True)
+    app.state.save_task = asyncio.create_task(state_store.save_loop(sessions, experiment_state))
+
+
+@app.on_event("shutdown")
+async def _save_state():
+    """止まる直前に、状態を保存し、まだシートに書いていない記録を書く"""
+    try:
+        if state_store.save(sessions, experiment_state):
+            print("状態を保存しました", flush=True)
+    except Exception as e:
+        print(f"状態の保存に失敗しました: {e}", flush=True)
+    try:
+        await asyncio.wait_for(recorder.flush_now(), timeout=8)
+    except Exception as e:
+        print(f"記録の書き込みに失敗しました: {e}", flush=True)
+
+
 if __name__ == "__main__":
     import uvicorn
     port = int(os.getenv("PORT", 8000))
-    uvicorn.run(app, host="0.0.0.0", port=port)
+    # 止めるときに、つながったままの接続を待ち続けない（状態の保存を先に行うため）
+    uvicorn.run(app, host="0.0.0.0", port=port, timeout_graceful_shutdown=5)

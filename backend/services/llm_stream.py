@@ -47,6 +47,13 @@ class StreamJob:
             self.error = error
             self._cond.notify_all()
 
+    @classmethod
+    def finished(cls, text: str, result) -> "StreamJob":
+        """生成し終えた状態のもの（サーバーの再起動の後に、保存した結果から作る）"""
+        job = cls()
+        job.text, job.result, job.done = text, result, True
+        return job
+
     def start(self, make_coro: Callable[["StreamJob"], Awaitable[str]]) -> "StreamJob":
         """生成を裏で始める。make_coro は job.append を on_delta として使い、全文を返す"""
         async def run():
