@@ -606,6 +606,7 @@ async def gpt_chat_stream(data: ChatData):
 EXPERIMENT_EVENTS = {
     "knowledge_check_done": "知識確認の終了",
     "prerequisite_shown": "前提知識文の生成完了",
+    "paper_opened": "論文を開いた",  # 「論文を開く」を押すたびに記録する（段階は進めない）
     "hidden": "画面を離れた",
     "visible": "画面に戻った",
     "reading_done": "読み終えた",

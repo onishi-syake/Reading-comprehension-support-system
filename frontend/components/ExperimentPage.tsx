@@ -225,6 +225,8 @@ export default function ExperimentPage() {
     }
     paperWindowRef.current = win;
     win.focus();
+    // 論文を開いた時刻を残す（前提知識文などを論文の前に読んでいた時間の目安。失敗しても読解は止めない）
+    postEvent('paper_opened').catch(() => {});
   };
 
   const closePaper = () => {

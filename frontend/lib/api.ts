@@ -273,6 +273,7 @@ export type ExperimentStage = 'assessment' | 'generating' | 'reading' | 'test';
 export type ExperimentEvent =
   | 'knowledge_check_done'
   | 'prerequisite_shown'
+  | 'paper_opened'
   | 'hidden'
   | 'visible'
   | 'reading_done'
