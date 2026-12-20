@@ -190,7 +190,8 @@ async def generate_prerequisites_in_background(session_id: str, concept: str):
             session["pdf_content"],
             session["user_knowledge"],
             session["concept_supplements"],
-            session["concept_depth"]
+            session["concept_depth"],
+            list(session["current_concepts"])
         )
         kg_logger.log_graph_update(
             session_id,

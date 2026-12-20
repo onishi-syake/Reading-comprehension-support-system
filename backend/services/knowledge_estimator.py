@@ -340,7 +340,8 @@ class KnowledgeEstimator:
         paper_content: str,
         user_knowledge: List[Dict] = None,
         concept_supplements: Dict[str, str] = None,
-        concept_depth: Dict[str, int] = None
+        concept_depth: Dict[str, int] = None,
+        main_concepts: List[str] = None
     ) -> List[str]:
         """
         知識グラフを更新（ユーザーが理解していない概念の前提を追加）
@@ -353,6 +354,7 @@ class KnowledgeEstimator:
             user_knowledge: ユーザーの回答履歴（重複チェック用）
             concept_supplements: 補足情報を格納するディクショナリ（更新される）
             concept_depth: 各概念の深さを記録するディクショナリ
+            main_concepts: 論文から抽出した専門用語（まだ質問していないものも既出概念に含める）
 
         Returns:
             追加された前提概念のリスト
@@ -377,6 +379,10 @@ class KnowledgeEstimator:
             for parent_concept, children in knowledge_graph.items():
                 existing_concepts.append(parent_concept)
                 existing_concepts.extend(children)
+
+            # 論文から抽出した専門用語も、まだ質問していないものを含めてすべて追加
+            if main_concepts:
+                existing_concepts.extend(main_concepts)
 
             # 重複を除去
             existing_concepts = list(set(existing_concepts))
