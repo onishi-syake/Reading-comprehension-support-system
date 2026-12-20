@@ -18,7 +18,6 @@ export default function KnowledgeAssessment({
 }: KnowledgeAssessmentProps) {
   const [currentQuestion, setCurrentQuestion] = useState<ConceptQuestion | null>(null);
   const [loading, setLoading] = useState(false);
-  const [answeredCount, setAnsweredCount] = useState(0);
   const [error, setError] = useState<string>('');
 
   // 初回質問取得
@@ -57,7 +56,6 @@ export default function KnowledgeAssessment({
     try {
       // 回答を送信
       await answerConcept(sessionId, currentQuestion.concept, understands);
-      setAnsweredCount((prev) => prev + 1);
 
       // 次の質問を取得
       await fetchNextQuestion();
@@ -75,9 +73,6 @@ export default function KnowledgeAssessment({
         <p className="text-gray-600">
           論文を理解するために必要な概念について、あなたの知識を確認します。
         </p>
-        <div className="mt-2 text-sm text-gray-500">
-          回答済み: {answeredCount} 件
-        </div>
       </div>
 
       {loading && !currentQuestion ? (
