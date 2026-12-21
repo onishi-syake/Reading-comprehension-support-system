@@ -667,8 +667,11 @@ def _active_round(progress: dict, round_no: int):
 
 @app.get("/experiment/status")
 async def experiment_status(pid: str):
-    """協力者の5回分の割り当てと、何回目まで終えたか、今の回の段階を返す"""
+    """協力者の5回分の割り当てと、何回目まで終えたか、今の回の段階を返す。
+    実験者が「中止」とした ID は 403（枠を次の人に渡しているので、続けさせない）"""
     pid, order_no, progress = await _experiment_participant(pid)
+    if await experiment_state.is_withdrawn(pid):
+        raise HTTPException(status_code=403, detail=experiment_plan.withdrawn_message())
     rounds = []
     for n, (condition, paper_index) in enumerate(experiment_plan.sequence(order_no), start=1):
         rounds.append({"round": n, "condition": condition,
@@ -689,6 +692,8 @@ async def experiment_status(pid: str):
 async def experiment_start_round(data: StartRoundData):
     """回を始める。読解時間はここで記録する「開始」から数える（論文の読み込みと生成の待ちを含む）"""
     pid, order_no, progress = await _experiment_participant(data.pid)
+    if await experiment_state.is_withdrawn(pid):
+        raise HTTPException(status_code=403, detail=experiment_plan.withdrawn_message())
     if progress.get("consented") is not True or not progress.get("questionnaire_done"):
         raise HTTPException(status_code=400, detail="同意と事前アンケートを先に済ませてください。")
     if data.round != progress["completed"] + 1 or data.round > experiment_plan.ROUNDS:
@@ -803,6 +808,13 @@ class RegisterData(BaseModel):
     test: bool = False  # 動作確認用（T で始まる ID を、テスト用のシートに割り振る）
 
 
+@app.get("/experiment/recruitment")
+async def experiment_recruitment(test: bool = False):
+    """共通の URL から来た人を、まだ受け付けているか。締め切っていたら、出す文面も返す"""
+    is_open = await experiment_state.recruitment_open(test)
+    return {"open": is_open, "message": "" if is_open else experiment_plan.CLOSED_MESSAGE}
+
+
 @app.post("/experiment/register")
 async def experiment_register(data: RegisterData):
     """共通の URL から来た人が同意したときに、協力者ID と順番を割り振り、同意を記録する。
@@ -811,7 +823,11 @@ async def experiment_register(data: RegisterData):
     checked = sorted(set(data.checked_items))
     if checked != list(range(1, total + 1)):
         raise HTTPException(status_code=400, detail="すべての項目に印を付けてください。")
-    pid, order_no = await experiment_state.assign_new_participant(data.test)
+    assigned = await experiment_state.assign_new_participant(data.test)
+    if assigned is None:
+        # 締め切った後に同意を押した人。ID を振らず、何も記録しない
+        raise HTTPException(status_code=409, detail=experiment_plan.CLOSED_MESSAGE)
+    pid, order_no = assigned
     recorder.record("consent", "", {"participant_id": pid}, "", agree=True, checked_items=checked)
     experiment_state.participants[pid]["consented"] = True
     return {"pid": pid, "consented": True}

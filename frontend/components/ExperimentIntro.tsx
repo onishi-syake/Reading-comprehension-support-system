@@ -31,10 +31,13 @@ export function ConsentScreen({
   pid,
   test = false,
   onDone,
+  onClosed,
 }: {
   pid: string;
   test?: boolean;
   onDone: (consented: boolean, assignedPid?: string) => void;
+  // 同意を押した時点で締め切っていたとき（サーバーが 409 を返す）。message は出す文面
+  onClosed?: (message: string) => void;
 }) {
   const [consent, setConsent] = useState<ConsentItems | null>(null);
   const [checked, setChecked] = useState<Set<number>>(new Set());
@@ -76,6 +79,10 @@ export function ConsentScreen({
       const res = await sendConsent(pid, agree, items);
       onDone(res.consented);
     } catch (err: any) {
+      if (err.response?.status === 409 && onClosed) {
+        onClosed(err.response.data?.detail || '');
+        return;
+      }
       setError(err.response?.data?.detail || '送信に失敗しました。もう一度押してください。');
       setSending(false);
     }

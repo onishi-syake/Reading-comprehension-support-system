@@ -10,11 +10,15 @@
   ID は割り当てのシートにある最大の番号の次、順番はそれまでに割り振った人数が最も少ないもの（同数なら小さい番号）。
   割り振った行には3列目に時刻を書く。人数として数えるのは、3列目に時刻がある行と、
   同意のシートに「同意する」がある ID だけ（シートの初期値として作った P01〜P30 などの行は、使われるまで数えない）
+- 本番（P）は RECRUIT_LIMIT 人を割り振ったら締め切る（新しい ID を振らない）。
+  途中でやめた人は、実験者が割り当てのシートの4列目（状態）に「中止」と書く。その行は人数から外れ、
+  空いた枠（その人の順番）が次に同意した人に割り振られる。「中止」の ID では、続きから進められない
 - 進み具合（何回目まで終えたか、今どの回のどの段階か）はメモリに持ち、
   再起動で消えたときは「時刻」シートの「テスト完了」の行から終えた回数を戻す
 """
 import asyncio
 import json
+import os
 import re
 from datetime import datetime
 from pathlib import Path
@@ -48,7 +52,11 @@ BASE = [0, 1, 4, 2, 3]
 ASSIGNMENT_SHEET = "割り当て"
 DEFAULT_PARTICIPANTS = 30
 DEFAULT_TEST_PARTICIPANTS = 10  # テスト用の ID（T01〜T10）
-ASSIGNMENT_HEADER = ["協力者ID", "順番", "割り振った時刻"]
+ASSIGNMENT_HEADER = ["協力者ID", "順番", "割り振った時刻", "状態"]
+WITHDRAWN_MARK = "中止"  # 割り当てのシートの4列目（状態）に実験者が書く。途中でやめた人
+# 割り振る人数の上限。テスト（T）は既定で上限なし（締め切りの動作を確かめるときだけ TEST_RECRUIT_LIMIT で決める）
+RECRUIT_LIMIT = 30
+TEST_RECRUIT_LIMIT = int(os.getenv("TEST_RECRUIT_LIMIT", "0") or 0) or None
 
 
 def sequence(order_no: int) -> list:
@@ -68,9 +76,14 @@ def default_order(participant_id: str):
     return (int(m.group(1)) - 1) % ORDER_COUNT + 1
 
 
-def plan_assignment(rows: list, agreed_ids: set, prefix: str):
-    """次に割り振る (協力者ID, 順番) を決める。
-    rows：割り当てのシートの行（見出しを除く）、agreed_ids：同意のシートで「同意する」の ID、prefix：P か T"""
+def is_withdrawn_row(row: list) -> bool:
+    return len(row) >= 4 and row[3].strip() == WITHDRAWN_MARK
+
+
+def plan_assignment(rows: list, agreed_ids: set, prefix: str, limit=None):
+    """次に割り振る (協力者ID, 順番) を決める。上限（limit）に達していたら None。
+    rows：割り当てのシートの行（見出しを除く）、agreed_ids：同意のシートで「同意する」の ID、prefix：P か T。
+    「中止」の行は人数に数えないので、その人の順番が空き、人数が最も少ない順番として次の人に割り振られる"""
     max_no = 0
     counts = {n: 0 for n in range(1, ORDER_COUNT + 1)}
     for row in rows:
@@ -81,8 +94,10 @@ def plan_assignment(rows: list, agreed_ids: set, prefix: str):
         max_no = max(max_no, int(m.group(1)))
         order = row[1].strip() if len(row) >= 2 else ""
         used = (len(row) >= 3 and row[2].strip()) or pid in agreed_ids
-        if used and order.isdigit() and int(order) in counts:
+        if used and not is_withdrawn_row(row) and order.isdigit() and int(order) in counts:
             counts[int(order)] += 1
+    if limit is not None and sum(counts.values()) >= limit:
+        return None
     order_no = min(counts, key=lambda n: (counts[n], n))
     return f"{prefix}{max_no + 1:02d}", order_no
 
@@ -95,22 +110,42 @@ class ExperimentState:
         self._assign_lock = asyncio.Lock()
         self._local_rows: list = []   # 手元での開発（スプレッドシートなし）で割り振った行
 
+    async def _plan(self, prefix: str):
+        """割り当てと同意のシートを読み、次に割り振る (協力者ID, 順番) を返す。締め切っていたら None"""
+        limit = TEST_RECRUIT_LIMIT if prefix == "T" else RECRUIT_LIMIT
+        if not recorder.spreadsheet_id:
+            return plan_assignment([r for r in self._local_rows if r[0].startswith(prefix)], set(), prefix, limit)
+        rows = (await recorder.read_sheet(sheet_name(ASSIGNMENT_SHEET, prefix)))[1:]
+        agreed = {row[1] for row in (await recorder.read_sheet(sheet_name("同意", prefix)))[1:]
+                  if len(row) >= 7 and row[6] == "同意する"}
+        return plan_assignment(rows, agreed, prefix, limit)
+
+    async def recruitment_open(self, test: bool) -> bool:
+        """まだ新しい協力者を受け付けているか（参加の条件の確認の前に見る）"""
+        return await self._plan("T" if test else "P") is not None
+
+    async def is_withdrawn(self, participant_id: str) -> bool:
+        """割り当てのシートで「中止」と書かれた ID か（実験者が書くので、毎回シートを読む）"""
+        if not recorder.spreadsheet_id:
+            return False
+        rows = (await recorder.read_sheet(sheet_name(ASSIGNMENT_SHEET, participant_id)))[1:]
+        return any(row and row[0].strip() == participant_id and is_withdrawn_row(row) for row in rows)
+
     async def assign_new_participant(self, test: bool):
-        """同意した人に、新しい協力者ID と順番を割り振り、割り当てのシートに書く。(ID, 順番) を返す"""
+        """同意した人に、新しい協力者ID と順番を割り振り、割り当てのシートに書く。
+        (ID, 順番) を返す。締め切っていたら None（何も書かない）"""
         prefix = "T" if test else "P"
         async with self._assign_lock:
             now = datetime.now(JST).isoformat(timespec="seconds")
+            planned = await self._plan(prefix)
+            if planned is None:
+                return None
+            pid, order_no = planned
             if not recorder.spreadsheet_id:
-                pid, order_no = plan_assignment(
-                    [r for r in self._local_rows if r[0].startswith(prefix)], set(), prefix)
                 self._local_rows.append([pid, str(order_no), now])
             else:
-                assignment_sheet = sheet_name(ASSIGNMENT_SHEET, prefix)
-                rows = (await recorder.read_sheet(assignment_sheet))[1:]
-                agreed = {row[1] for row in (await recorder.read_sheet(sheet_name("同意", prefix)))[1:]
-                          if len(row) >= 7 and row[6] == "同意する"}
-                pid, order_no = plan_assignment(rows, agreed, prefix)
-                await recorder.append_rows_now(assignment_sheet, ASSIGNMENT_HEADER, [[pid, str(order_no), now]])
+                await recorder.append_rows_now(sheet_name(ASSIGNMENT_SHEET, prefix), ASSIGNMENT_HEADER,
+                                               [[pid, str(order_no), now]])
             self.orders[pid] = order_no
             self.participants[pid] = {"completed": 0, "active": None,
                                       "consented": None, "questionnaire_done": False}
@@ -230,6 +265,24 @@ def _explanation_sections() -> list:
 
 def consent_check_count() -> int:
     return sum(1 for s in _explanation_sections() if s["check"])
+
+
+def contact_email() -> str:
+    """説明文書の問い合わせ先のメールアドレス（「E-mail：」の行）。見つからなければ空"""
+    path = PRIVATE_DIR / "説明文書.md"
+    if not path.exists():
+        return ""
+    m = re.search(r"^E-mail：\s*(\S+)", path.read_text(encoding="utf-8"), flags=re.M)
+    return m.group(1) if m else ""
+
+
+CLOSED_MESSAGE = "この実験の協力者の募集は終了しました。ご協力いただこうとしてくださり、ありがとうございました。"
+
+
+def withdrawn_message() -> str:
+    email = contact_email()
+    where = f"問い合わせ先（{email}）" if email else "問い合わせ先"
+    return f"参加の期限を過ぎました。お手数ですが、{where}までご連絡ください。"
 
 
 def load_payment_form_url() -> str:

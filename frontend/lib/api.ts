@@ -322,6 +322,12 @@ export const getConsentItems = async (pid: string): Promise<ConsentItems> => {
   return response.data;
 };
 
+// 共通の URL から来た人を、まだ受け付けているか（締め切っていたら message に出す文面）
+export const getRecruitment = async (test: boolean): Promise<{ open: boolean; message: string }> => {
+  const response = await api.get('/experiment/recruitment', { params: { test } });
+  return response.data;
+};
+
 // 共通の URL から来た人が同意したときに呼ぶ。協力者ID が割り振られて返る。
 // test：動作確認用（T で始まる ID をテスト用のシートに割り振る）
 export const registerParticipant = async (

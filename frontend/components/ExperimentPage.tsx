@@ -16,6 +16,7 @@ import {
   experimentPaperUrl,
   extractConcepts,
   getExperimentStatus,
+  getRecruitment,
   getPaymentFormUrl,
   participantId,
   sendExperimentEvent,
@@ -42,6 +43,7 @@ type Screen =
   | 'consent'
   | 'questionnaire'
   | 'declined'
+  | 'notice'
   | 'before'
   | 'preparing'
   | 'round'
@@ -94,6 +96,8 @@ export default function ExperimentPage() {
   const [status, setStatus] = useState<ExperimentStatus | null>(null);
   const [screen, setScreen] = useState<Screen>('loading');
   const [error, setError] = useState('');
+  // 締め切った後や、実験者が中止とした ID で開いたときに出す画面の見出しと文面
+  const [notice, setNotice] = useState({ title: '', message: '' });
   const [round, setRound] = useState(1);
   const [stage, setStage] = useState<ExperimentStage>('reading');
   const [sessionId, setSessionId] = useState('');
@@ -152,7 +156,24 @@ export default function ExperimentPage() {
     setPid(id);
   };
 
+  const showNotice = (title: string, message: string) => {
+    setNotice({ title, message });
+    setScreen('notice');
+  };
+
+  // 締め切っていなければ参加の条件の確認へ、締め切っていれば終了の画面へ
+  const startEligibility = (test: boolean) => {
+    getRecruitment(test)
+      .then((r) => (r.open ? setScreen('eligibility') : showNotice('募集は終了しました', r.message)))
+      .catch(loadError);
+  };
+
   const loadError = (err: any) => {
+    // 実験者が中止とした ID（サーバーが 403 と案内の文面を返す）
+    if (err.response?.status === 403 && err.response?.data?.detail) {
+      showNotice('実験は終了です', err.response.data.detail);
+      return;
+    }
     setError(err.response?.data?.detail || '読み込みに失敗しました。時間をおいて開き直してください。');
     setScreen('error');
   };
@@ -175,7 +196,7 @@ export default function ExperimentPage() {
       stored = '';
     }
     if (!stored) {
-      setScreen('eligibility');
+      startEligibility(test);
       return;
     }
     getExperimentStatus(stored)
@@ -186,7 +207,7 @@ export default function ExperimentPage() {
       .catch((err) => {
         if (err.response?.status === 404) {
           window.localStorage.removeItem(storedPidKey(test));
-          setScreen('eligibility');
+          startEligibility(test);
         } else {
           loadError(err);
         }
@@ -353,6 +374,7 @@ export default function ExperimentPage() {
             if (ok && assignedPid) handleRegistered(assignedPid);
             else setScreen(ok ? 'questionnaire' : 'declined');
           }}
+          onClosed={(message) => showNotice('募集は終了しました', message)}
         />
       </Centered>
     );
@@ -363,6 +385,15 @@ export default function ExperimentPage() {
       <Centered>
         <ParticipantIdNote pid={pid} />
         <QuestionnaireScreen pid={pid} onDone={() => setScreen('before')} />
+      </Centered>
+    );
+  }
+
+  if (screen === 'notice') {
+    return (
+      <Centered>
+        <h2 className="text-2xl font-bold text-gray-800 mb-4">{notice.title}</h2>
+        <p className="text-gray-700">{notice.message}</p>
       </Centered>
     );
   }
