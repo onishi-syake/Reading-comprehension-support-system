@@ -221,12 +221,13 @@ async def generate_prerequisites_in_background(session_id: str, concept: str):
         _record_llm_failures(session_id, session, estimator)
 
 
-async def wait_for_pending_prerequisites(session: dict):
-    """進行中の前提概念生成がすべて完了するまで待機する"""
-    tasks = session.get("pending_tasks", [])
-    if tasks:
-        await asyncio.gather(*tasks, return_exceptions=True)
-        session["pending_tasks"] = []
+async def wait_for_next_prerequisites(session: dict):
+    """進行中の前提概念生成のうち、どれか1つが終わるまで待機する。終わったものは一覧から外す。
+    すべての完了を待つと、最後に始めた生成が終わるまで、先に終わった生成の前提概念も質問できない（12-21）"""
+    running = [t for t in session.get("pending_tasks", []) if not t.done()]
+    if running:
+        await asyncio.wait(running, return_when=asyncio.FIRST_COMPLETED)
+    session["pending_tasks"] = [t for t in session.get("pending_tasks", []) if not t.done()]
 
 
 @app.post("/get-next-question")
@@ -256,15 +257,16 @@ async def get_next_question(data: SessionData):
         )
 
         # 回答可能な質問が無く、かつ前提概念生成が進行中の場合のみ、
-        # その完了を待ってから再度探索する
+        # 生成が1つ終わるたびに再度探索する（終わった生成の前提概念から、すぐに質問を出す）
         while question is None and session.get("pending_tasks"):
-            await wait_for_pending_prerequisites(session)
+            await wait_for_next_prerequisites(session)
             question = await estimator.get_next_prerequisite_question(
                 session["current_concepts"],
                 session["knowledge_graph"],
                 session["user_knowledge"],
                 session["concept_supplements"],
-                session["fundamental_concepts"]
+                session["fundamental_concepts"],
+                session.setdefault("checked_concepts", set())
             )
 
         # 質問を探す途中の基礎概念の判定で、やり直しても失敗したものを記録する
