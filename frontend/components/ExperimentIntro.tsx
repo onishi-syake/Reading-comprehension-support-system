@@ -256,28 +256,49 @@ export function QuestionnaireScreen({ pid, onDone }: { pid: string; onDone: () =
 }
 
 // 共通の URL から来た人に、同意の前に参加の条件を確かめる画面。回答はどこにも送らず、記録もしない
-export const ELIGIBILITY_OPTIONS = ['5本未満（読んだことがない場合を含む）', '5本以上'] as const;
+// 参加の条件の確認（同意の前）。各問の最初の選択肢が条件に当てはまる側。答えは記録しない
+export const ELIGIBILITY_QUESTIONS = [
+  {
+    id: 'university',
+    label: '大学に在学中ですか、または大学を卒業していますか。',
+    options: ['在学中、または卒業している', 'どちらでもない'],
+  },
+  { id: 'age', label: '年齢は29歳以下ですか。', options: ['29歳以下', '30歳以上'] },
+  {
+    id: 'cs_papers',
+    label: 'これまでに、情報科学の論文を何本読んだことがありますか。',
+    options: ['5本未満（読んだことがない場合を含む）', '5本以上'],
+  },
+] as const;
 
 export function EligibilityScreen({ onDone }: { onDone: (eligible: boolean) => void }) {
-  const [answer, setAnswer] = useState<number | null>(null);
+  const [answers, setAnswers] = useState<Record<string, number>>({});
+  const allAnswered = ELIGIBILITY_QUESTIONS.every((q) => answers[q.id] !== undefined);
   return (
     <div>
       <h2 className="text-2xl font-bold text-gray-800 mb-6">参加の条件の確認</h2>
-      <fieldset className="mb-8">
-        <legend className="font-semibold text-gray-800 mb-3">これまでに、情報科学の論文を何本読んだことがありますか。</legend>
-        <div className="space-y-2">
-          {ELIGIBILITY_OPTIONS.map((opt, i) => (
-            <label key={opt} className="flex items-center gap-3 text-gray-800 cursor-pointer">
-              <input type="radio" name="eligibility" checked={answer === i} onChange={() => setAnswer(i)} />
-              {opt}
-            </label>
-          ))}
-        </div>
-      </fieldset>
+      {ELIGIBILITY_QUESTIONS.map((q) => (
+        <fieldset key={q.id} className="mb-6">
+          <legend className="font-semibold text-gray-800 mb-3">{q.label}</legend>
+          <div className="space-y-2">
+            {q.options.map((opt, i) => (
+              <label key={opt} className="flex items-center gap-3 text-gray-800 cursor-pointer">
+                <input
+                  type="radio"
+                  name={`eligibility-${q.id}`}
+                  checked={answers[q.id] === i}
+                  onChange={() => setAnswers((prev) => ({ ...prev, [q.id]: i }))}
+                />
+                {opt}
+              </label>
+            ))}
+          </div>
+        </fieldset>
+      ))}
       <button
-        onClick={() => answer !== null && onDone(answer === 0)}
-        disabled={answer === null}
-        className="w-full py-3 px-6 rounded-lg font-semibold text-white bg-blue-600 hover:bg-blue-700 transition-colors disabled:bg-gray-300 disabled:cursor-not-allowed"
+        onClick={() => allAnswered && onDone(ELIGIBILITY_QUESTIONS.every((q) => answers[q.id] === 0))}
+        disabled={!allAnswered}
+        className="w-full py-3 px-6 mt-2 rounded-lg font-semibold text-white bg-blue-600 hover:bg-blue-700 transition-colors disabled:bg-gray-300 disabled:cursor-not-allowed"
       >
         次へ
       </button>
