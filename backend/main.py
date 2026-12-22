@@ -685,7 +685,8 @@ async def experiment_status(pid: str):
         "completed": progress["completed"],
         "consented": progress.get("consented"),
         "questionnaire_done": progress.get("questionnaire_done", False),
-        "active": {"round": active["round"], "stage": active["stage"], "session_id": active["session_id"]}
+        "active": {"round": active["round"], "stage": active["stage"], "session_id": active["session_id"],
+                   "paper_opened": bool(active.get("paper_opened"))}
         if active else None,
     }
 
@@ -704,7 +705,8 @@ async def experiment_start_round(data: StartRoundData):
     # 画面を開き直したときは、同じ回を続ける
     active = _active_round(progress, data.round)
     if active:
-        return {"session_id": active["session_id"], "stage": active["stage"]}
+        return {"session_id": active["session_id"], "stage": active["stage"],
+                "paper_opened": bool(active.get("paper_opened"))}
 
     condition, paper_index = experiment_plan.sequence(order_no)[data.round - 1]
     experiment_plan.record_event(pid, order_no, data.round, condition, paper_index, "開始")
@@ -720,8 +722,8 @@ async def experiment_start_round(data: StartRoundData):
     # 提案手法は知識確認から始め、前提知識文が出るまで論文を見せない
     stage = "assessment" if condition == "proposed" else "reading"
     progress["active"] = {"round": data.round, "session_id": session_id, "stage": stage,
-                          "condition": condition, "paper_index": paper_index}
-    return {"session_id": session_id, "stage": stage}
+                          "condition": condition, "paper_index": paper_index, "paper_opened": False}
+    return {"session_id": session_id, "stage": stage, "paper_opened": False}
 
 
 @app.post("/experiment/event")
@@ -739,6 +741,9 @@ async def experiment_event(data: ExperimentEventData):
                 "reading_done": "reading", "test_done": "test"}.get(data.event)
     if required and active["stage"] != required:
         return {"stage": active["stage"]}
+    # 論文を一度も配っていない回は、読み終えたことにしない（12-22。論文を開かずにテストへ進めないように）
+    if data.event == "reading_done" and not active.get("paper_opened"):
+        raise HTTPException(status_code=409, detail="論文を開いてから「読み終えた」を押してください。")
 
     experiment_plan.record_event(pid, order_no, data.round, active["condition"], active["paper_index"],
                                  EXPERIMENT_EVENTS[data.event], data.detail, active["session_id"])
@@ -767,6 +772,8 @@ async def experiment_paper(pid: str, round: int):
     if not active or active["stage"] != "reading":
         raise HTTPException(status_code=403, detail="今は論文を表示できません。")
     path = experiment_plan.paper_path(active["paper_index"])
+    # この回の論文を配った（「読み終えた」を受け付ける条件）
+    active["paper_opened"] = True
     return FileResponse(path, media_type="application/pdf",
                         headers={"Content-Disposition": "inline", "Cache-Control": "no-store"})
 

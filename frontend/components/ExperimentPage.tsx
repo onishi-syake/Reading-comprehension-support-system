@@ -104,6 +104,8 @@ export default function ExperimentPage() {
   const startingRef = useRef(false);
   // 論文は別のウィンドウで開く。「読み終えた」でそのウィンドウを閉じる
   const paperWindowRef = useRef<Window | null>(null);
+  // この回で論文を開いたか。開くまで「読み終えた」は押せない（サーバーも、論文を配っていない回は受け付けない）
+  const [paperOpened, setPaperOpened] = useState(false);
 
   // 割り当てと進み具合から、次に出す画面を決める（同じ URL を開き直したら続きから）
   const route = useCallback((s: ExperimentStatus) => {
@@ -123,6 +125,7 @@ export default function ExperimentPage() {
         setRound(active.round);
         setStage(active.stage);
         setSessionId(active.session_id);
+        setPaperOpened(Boolean(active.paper_opened));
         setScreen('round');
       };
       // 提案手法の回を知識確認の段階で開き直したときは、用語の抽出を先に済ませる。
@@ -258,6 +261,7 @@ export default function ExperimentPage() {
       }
       setSessionId(res.session_id);
       setStage(res.stage);
+      setPaperOpened(Boolean(res.paper_opened));
       setScreen('round');
     } catch (err: any) {
       // 回を始められない理由（順番違いなど、400番台）はそのまま出す。
@@ -288,6 +292,12 @@ export default function ExperimentPage() {
         setStage(next);
       }
     } catch (err: any) {
+      // 論文を開かずに「読み終えた」を押した（サーバーが 409 を返す）。この回の画面にとどまる
+      if (event === 'reading_done' && err.response?.status === 409) {
+        setPaperOpened(false);
+        window.alert(err.response.data?.detail || '論文を開いてから「読み終えた」を押してください。');
+        return;
+      }
       setError(err.response?.data?.detail || '送信に失敗しました。ページを開き直してください。');
       setScreen('error');
     }
@@ -306,6 +316,7 @@ export default function ExperimentPage() {
     }
     paperWindowRef.current = win;
     win.focus();
+    setPaperOpened(true);
     // 論文を開いた時刻を残す（前提知識文などを論文の前に読んでいた時間の目安。失敗しても読解は止めない）
     postEvent('paper_opened').catch(() => {});
   };
@@ -545,9 +556,12 @@ export default function ExperimentPage() {
           ) : (
             <span className="text-sm text-gray-500">前提知識文が表示されると、論文を開けるようになります。</span>
           )}
+          {showPaper && !paperOpened && (
+            <span className="text-sm text-gray-500">論文を開くと、「読み終えた」を押せるようになります。</span>
+          )}
           <button
             onClick={handleReadingDone}
-            disabled={!showPaper}
+            disabled={!showPaper || !paperOpened}
             className="py-2 px-6 rounded-lg font-semibold text-white bg-blue-600 hover:bg-blue-700 transition-colors disabled:bg-gray-300 disabled:cursor-not-allowed"
           >
             読み終えた

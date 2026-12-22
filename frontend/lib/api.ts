@@ -292,7 +292,8 @@ export interface ExperimentStatus {
   // null：まだ答えていない、true：同意した、false：同意しなかった
   consented: boolean | null;
   questionnaire_done: boolean;
-  active: { round: number; stage: ExperimentStage; session_id: string } | null;
+  // paper_opened：この回の論文をサーバーが配ったか（配っていないと「読み終えた」を受け付けない）
+  active: { round: number; stage: ExperimentStage; session_id: string; paper_opened: boolean } | null;
 }
 
 export const experimentConsentPdfUrl = (pid: string): string =>
@@ -403,7 +404,7 @@ export const getExperimentStatus = async (pid: string): Promise<ExperimentStatus
 export const startExperimentRound = async (
   pid: string,
   round: number
-): Promise<{ session_id: string; stage: ExperimentStage }> => {
+): Promise<{ session_id: string; stage: ExperimentStage; paper_opened: boolean }> => {
   const response = await api.post('/experiment/start-round', { pid, round });
   return response.data;
 };
