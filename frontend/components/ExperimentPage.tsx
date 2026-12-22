@@ -83,10 +83,15 @@ const COMMON_GUIDE = [
   '論文を読み終えたら「読み終えた」を押してください。その後、論文の内容についての理解度確認テストに答えます。',
 ];
 
+// ほかのものを使わないことと、回の途中で休憩を取らないことは、赤字で目立たせる（12-22）
+const NO_OTHER_TOOLS_RULE = '論文とこの画面以外のもの（ほかの生成AI、検索、辞書など）は使わないでください。';
+const NO_BREAK_RULE = '「開始」を押してから理解度確認テストを終えるまでは、休憩を取らないでください。';
+const EMPHASIZED_RULES = [NO_OTHER_TOOLS_RULE, NO_BREAK_RULE];
+
 const COMMON_RULES = [
-  '論文とこの画面以外のもの（ほかの生成AI、検索、辞書など）は使わないでください。',
+  NO_OTHER_TOOLS_RULE,
   '論文のファイルを保存したり、印刷したりしないでください。',
-  '「開始」を押してから理解度確認テストを終えるまでは、休憩を取らないでください。',
+  NO_BREAK_RULE,
   '「読み終えた」を押すと、論文と支援の画面は閉じ、テストの間は見られません。',
 ];
 
@@ -484,7 +489,9 @@ export default function ExperimentPage() {
         <h3 className="font-semibold text-gray-800 mb-2">守っていただくこと</h3>
         <ul className="list-disc pl-6 space-y-2 text-gray-800 mb-8">
           {COMMON_RULES.map((t) => (
-            <li key={t}>{t}</li>
+            <li key={t} className={EMPHASIZED_RULES.includes(t) ? 'text-red-600 font-semibold' : undefined}>
+              {t}
+            </li>
           ))}
         </ul>
         <button
