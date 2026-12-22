@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import KnowledgeAssessment, { KNOWLEDGE_CRITERION } from '@/components/KnowledgeAssessment';
 import PrerequisiteText from '@/components/PrerequisiteText';
 import ComparisonText from '@/components/ComparisonText';
@@ -466,8 +466,19 @@ export default function ExperimentPage() {
           ))}
         </ul>
         <div className="space-y-2 text-gray-800 mb-6">
-          {COMMON_GUIDE.map((t) => (
-            <p key={t}>{t}</p>
+          {COMMON_GUIDE.map((t, i) => (
+            <Fragment key={t}>
+              <p>{t}</p>
+              {/* 論文を開かずに支援の文章だけで進めないように、開き方の説明の直後に示す（元論文条件は支援がないので後半だけ） */}
+              {i === 0 && (
+                <p>
+                  {condition !== 'original' && (
+                    <span className="text-red-600 font-semibold">支援の文章だけでなく、必ず論文を開いて読んでください。</span>
+                  )}
+                  論文を開くまで「読み終えた」は押せません。
+                </p>
+              )}
+            </Fragment>
           ))}
         </div>
         <h3 className="font-semibold text-gray-800 mb-2">守っていただくこと</h3>
@@ -549,7 +560,10 @@ export default function ExperimentPage() {
           {showPaper ? (
             <button
               onClick={openPaper}
-              className="py-2 px-6 rounded-lg font-semibold text-blue-700 bg-white border border-blue-600 hover:bg-blue-50 transition-colors"
+              // 論文を開くまでは「論文を開く」を目立たせ、開いた後は「読み終えた」を目立たせる
+              className={`py-2 px-6 rounded-lg font-semibold border border-blue-600 transition-colors ${
+                paperOpened ? 'text-blue-700 bg-white hover:bg-blue-50' : 'text-white bg-blue-600 hover:bg-blue-700'
+              }`}
             >
               論文を開く
             </button>
