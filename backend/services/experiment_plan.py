@@ -69,7 +69,7 @@ def sequence(order_no: int) -> list:
 
 
 def default_order(participant_id: str):
-    """P01 → 1、…、P10 → 10、P11 → 1 のように、ID の番号から順番を決める（シートの初期値と手元での開発用）"""
+    """P001 → 1、…、P010 → 10、P011 → 1 のように、ID の番号から順番を決める（シートの初期値と手元での開発用）"""
     m = re.fullmatch(r"[PT](\d+)", participant_id)
     if not m or int(m.group(1)) < 1:
         return None
@@ -99,7 +99,7 @@ def plan_assignment(rows: list, agreed_ids: set, prefix: str, limit=None):
     if limit is not None and sum(counts.values()) >= limit:
         return None
     order_no = min(counts, key=lambda n: (counts[n], n))
-    return f"{prefix}{max_no + 1:02d}", order_no
+    return f"{prefix}{max_no + 1:03d}", order_no
 
 
 class ExperimentState:
@@ -164,7 +164,7 @@ class ExperimentState:
                 else ("P", DEFAULT_PARTICIPANTS)
             assignment_sheet = sheet_name(ASSIGNMENT_SHEET, participant_id)
             await recorder.create_sheet_with_rows(assignment_sheet, [["協力者ID", "順番"]] + [
-                [f"{prefix}{n:02d}", str(default_order(f"{prefix}{n:02d}"))] for n in range(1, count + 1)])
+                [f"{prefix}{n:03d}", str(default_order(f"{prefix}{n:03d}"))] for n in range(1, count + 1)])
             order = None
             for row in (await recorder.read_sheet(assignment_sheet))[1:]:
                 if len(row) >= 2 and row[0].strip() == participant_id and row[1].strip().isdigit():
