@@ -264,11 +264,6 @@ export const ELIGIBILITY_QUESTIONS = [
     options: ['在学中、または卒業している', 'どちらでもない'],
   },
   { id: 'age', label: '年齢は29歳以下ですか。', options: ['29歳以下', '30歳以上'] },
-  {
-    id: 'cs_papers',
-    label: 'これまでに、情報科学の論文を何本読んだことがありますか。',
-    options: ['5本未満（読んだことがない場合を含む）', '5本以上'],
-  },
 ] as const;
 
 export function EligibilityScreen({ onDone }: { onDone: (eligible: boolean) => void }) {
